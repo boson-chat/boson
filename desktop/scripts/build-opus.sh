@@ -86,7 +86,10 @@ args+=(-DCMAKE_INSTALL_PREFIX="$install_prefix")
 
 src="$work/opus-$OPUS_VERSION"
 cmake -S "$src" -B "$work/build" "${args[@]}"
-cmake --build "$work/build" --config Release --parallel
+# An explicit job count: a bare --parallel hands make a bare -j, which
+# FreeBSD's make refuses.
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+cmake --build "$work/build" --config Release --parallel "$jobs"
 cmake --install "$work/build" --config Release
 # Only the static library may be found.
 rm -f "$prefix"/lib/libopus*.dylib "$prefix"/lib/libopus*.so* "$prefix"/lib/libopus.dll.a
