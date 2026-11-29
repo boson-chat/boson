@@ -8,6 +8,7 @@ import { RecoveryCodeReveal } from '../../components/RecoveryCodeReveal';
 import { SectionFrame, SettingRow, SettingsGroup } from './SettingsFrame';
 import { useHomeNetwork } from '../../modules/netauth/home-network';
 import { requestIdentityKey } from '../../modules/identity/key-request';
+import { MoveAccountSettings } from './MoveAccount';
 
 // Settings → Account & security: how you sign in (email, recovery code,
 // linked "Sign in with …" identities) and signing out of this device. As a
@@ -54,6 +55,8 @@ export function AccountSection({ mode, authedEmail, onSignOut, onClose, director
         <RecoveryCodeSettings directory={directory} identity={identity} open={open} federated={!!fed || !!sso} sso={!!sso} />
       </SettingsGroup>
       <LinkedSignIns auth={auth} open={open} />
+      {/* Moves need an account of this server's own (not a federated one). */}
+      {!fed && <MoveAccountSettings auth={auth} directory={directory} open={open} />}
       <SettingsGroup title="This device">
         <SettingRow title="Sign out" description="Clears your Boson data from this device and returns to the login screen.">
           <Button variant="secondary" size="sm" onClick={() => { onSignOut(); onClose(); }}>Sign out</Button>

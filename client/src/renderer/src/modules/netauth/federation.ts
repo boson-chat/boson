@@ -34,7 +34,28 @@ export interface FederationInfo {
   accepts: FederationAccepts;
   // The domain whose boson.json this is (the identity's home domain).
   domain?: string;
+  // Account moves (auth docs/federation.md#account-moves); absent on
+  // servers that predate them.
+  moves?: MovesInfo;
 }
+
+// A boson.json federation.moves block, validated: every endpoint on the
+// issuer's origin.
+export interface MovesInfo {
+  // Accounts may be moved here (in) / from here (out).
+  in: boolean;
+  out: boolean;
+  // New server: start a move in (bearer), the old servers' inbox, upload
+  // an export file (bearer).
+  requests_endpoint?: string;
+  inbox?: string;
+  import_endpoint?: string;
+  // Old server: move away (bearer), download an export file (bearer).
+  move_endpoint?: string;
+  export_endpoint?: string;
+}
+
+const MOVE_ENDPOINTS = ['requests_endpoint', 'inbox', 'import_endpoint', 'move_endpoint', 'export_endpoint'] as const;
 
 // What a federated session remembers about where it came from.
 export interface FederatedIdentity {
@@ -103,6 +124,24 @@ export function cleanFederation(raw: unknown, allowLoopbackHttp = false): Federa
     out[k] = strip(u);
   }
   if (typeof f['domain'] === 'string' && f['domain']) out.domain = f['domain'].toLowerCase();
+  const moves = cleanMoves(f['moves'], issuer, allowLoopbackHttp);
+  if (moves) out.moves = moves;
+  return out;
+}
+
+// The moves block, or null when absent or invalid (a block with an
+// endpoint off the issuer's origin is ignored as a whole).
+function cleanMoves(raw: unknown, issuer: URL, allowLoopbackHttp: boolean): MovesInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  if (m['version'] !== 1) return null;
+  const out: MovesInfo = { in: m['in'] === true, out: m['out'] === true };
+  for (const k of MOVE_ENDPOINTS) {
+    if (m[k] === undefined || m[k] === '') continue;
+    const u = cleanUrl(m[k], allowLoopbackHttp);
+    if (!u || u.origin !== issuer.origin) return null;
+    out[k] = strip(u);
+  }
   return out;
 }
 

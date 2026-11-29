@@ -1,0 +1,46 @@
+/* Settings → Account & security → Move your account, and its dialogs. */
+
+.move-account-choice-title { font-weight: 600; color: var(--fg); font-size: var(--text-sm); }
+.move-account-hint { margin: 0; color: var(--fg-3); font-size: var(--text-sm); line-height: var(--leading-body); }
+
+.move-account-step { display: flex; flex-direction: column; gap: var(--space-4); }
+.move-account-lead { margin: 0; color: var(--fg-2); font-size: var(--text-sm); line-height: var(--leading-body); }
+.move-account-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-1); }
+.move-account-spacer { flex: 1; }
+.move-account-file-input { display: none; }
+
+.move-account-working { flex-direction: row; align-items: center; color: var(--fg-2); font-size: var(--text-sm); min-height: 96px; }
+.move-account-working p { margin: 0; }
+.move-account-spinner {
+  inline-size: 18px; block-size: 18px; flex: none; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  animation: move-account-spin 0.9s linear infinite;
+}
+@keyframes move-account-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .move-account-spinner { animation: none; } }
+
+/* The consent screen: who asks, what moves, what stays. */
+.move-account-from { margin: 0; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-base); color: var(--fg); line-height: var(--leading-tight); }
+.move-account-asks { color: var(--fg-3); font-size: var(--text-xs); font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.04em; }
+.move-account-who { margin: 0; color: var(--fg-3); font-size: var(--text-sm); }
+
+.move-account-lists { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+.move-account-lists section { min-width: 0; }
+.move-account-lists h3 { margin: 0 0 var(--space-2); font-size: var(--text-xs); font-weight: 600; color: var(--fg-2); }
+.move-account-lists ul, .move-account-report { margin: 0; padding-left: 1.1em; color: var(--fg-2); font-size: var(--text-sm); line-height: var(--leading-body); }
+.move-account-lists li + li, .move-account-report li + li { margin-top: 2px; }
+@media (max-width: 520px) { .move-account-lists { grid-template-columns: 1fr; } }
+
+.move-account-old { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.move-account-old legend { padding: 0; margin-bottom: var(--space-2); font-size: var(--text-xs); font-weight: 600; color: var(--fg-2); }
+.move-account-option {
+  display: flex; gap: var(--space-3); align-items: flex-start; cursor: pointer;
+  padding: var(--space-2) var(--space-3); border: 1px solid var(--border-soft); border-radius: var(--radius-md);
+  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+.move-account-option:hover { background: var(--surface-hover); }
+.move-account-option.is-selected { border-color: var(--accent); }
+.move-account-option input { margin: 3px 0 0; accent-color: var(--accent); flex: none; }
+.move-account-option > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.move-account-option-title { color: var(--fg); font-size: var(--text-sm); font-weight: 500; }
+.move-account-option-hint { color: var(--fg-3); font-size: var(--text-xs); line-height: var(--leading-body); }
