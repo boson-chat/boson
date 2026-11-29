@@ -1,3 +1,9 @@
+## [0.108.0](https://github.com/boson-chat/boson/compare/v0.107.0...v0.108.0) (2026-11-29)
+
+### Features
+
+* **account:** move your account between Boson servers ([#184](https://github.com/boson-chat/boson/issues/184)) ([015c60a](https://github.com/boson-chat/boson/commit/015c60a8e1c65a6769986bd2702ac6b382cc00ee))
+
 ## [0.107.0](https://github.com/boson-chat/boson/compare/v0.106.0...v0.107.0) (2026-11-27)
 
 ### Features
