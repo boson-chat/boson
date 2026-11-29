@@ -29,6 +29,7 @@ import { openNotifications } from '../../modules/ui/open-notifications';
 import { NotificationsBell } from '../Notifications/NotificationsBell';
 import { useUnreadNotes } from '../Notifications/NotificationsPanel';
 import { getVoiceController } from '../../modules/voice';
+import { MovedNotice } from '../../components/MovedNotice';
 import { AtomLoader, Avatar, Badge, BarLoader, Button, EmptyState, Field, Input, ListRow, Modal, PageHeader, Select, StatusDot, Tabs, Toggle, WarningBanner } from '@boson/shared';
 import { DirectoryBloc, type DirectoryState, activeConnection } from './DirectoryBloc';
 import { findListing } from '../../modules/directory/listing-match';
@@ -559,6 +560,7 @@ function DirectoryBody({ bloc, state, engine, directory, networks, identity, tit
       {error && (
         <WarningBanner tone="danger" title="Couldn't load directory">{error}</WarningBanner>
       )}
+      {me && me.id !== '__guest__' && <MovedNotice />}
 
       {showBouncer && (
         <div class="directory-viewtabs">

@@ -113,6 +113,24 @@ describe('cleanFederation', () => {
     expect(cleanFederation(dev)).toBeNull();
     expect(cleanFederation(dev, true)?.login_endpoint).toBe('http://127.0.0.1:8080/v1/federation/login');
   });
+  it('reads the moves block, endpoints on the issuer only', () => {
+    const base = 'https://auth.x.org';
+    const moves = {
+      version: 1, in: true, out: false, requests_endpoint: `${base}/v1/federation/move-requests`, inbox: `${base}/v1/federation/moves/inbox`,
+      import_endpoint: `${base}/v1/federation/moves/import`, move_endpoint: `${base}/v1/federation/moves`, export_endpoint: '',
+    };
+    expect(cleanFederation({ ...fed('x.org'), moves })?.moves).toEqual({
+      in: true, out: false, requests_endpoint: moves.requests_endpoint, inbox: moves.inbox,
+      import_endpoint: moves.import_endpoint, move_endpoint: moves.move_endpoint,
+    });
+    // A block that sends anything elsewhere is ignored; the rest of the federation block stands.
+    const off = cleanFederation({ ...fed('x.org'), moves: { ...moves, inbox: 'https://evil.org/inbox' } });
+    expect(off?.issuer).toBe(base);
+    expect(off?.moves).toBeUndefined();
+    expect(cleanFederation({ ...fed('x.org'), moves: { ...moves, version: 2 } })?.moves).toBeUndefined();
+    expect(cleanFederation({ ...fed('x.org'), moves: [1] })?.moves).toBeUndefined();
+    expect(cleanFederation({ ...fed('x.org'), moves: { version: 1, in: 'yes' } })?.moves).toEqual({ in: false, out: false });
+  });
   it('says who accepts and who issues', () => {
     expect(acceptsFederation(cleanFederation(fed('x.org')), 'https://auth.x.org')).toBe(true);
     expect(acceptsFederation(cleanFederation(fed('x.org', 'off')))).toBe(false);

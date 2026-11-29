@@ -19,6 +19,9 @@ import { HttpClient } from './shared/http/http.client';
 import { DirectoryScreen } from './screens/DirectoryScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { UserSettings } from './screens/UserSettings/UserSettings';
+import { MoveAccountDialog } from './screens/UserSettings/MoveAccount';
+import type { MoveFlow } from './modules/netauth/move-flow';
+import { MoveError } from './modules/netauth/account-move';
 import { clearGuestSession, loadGuestSession, saveGuestSession } from './modules/guest/guest';
 import { EngineClient } from './modules/engine';
 import { keepHomeSessionSignedIn } from './modules/netauth/home-session';
@@ -1340,6 +1343,52 @@ function settingsView(): void {
   );
 }
 
+// Settings → Account & security → Move your account, and its dialog
+// driven by a fake flow (Playwright types the old server and clicks on).
+// ?moved=1: this account moved (the pointer and its choices);
+// ?dialog=1: the "Move your account here" dialog over Settings;
+// ?refuse=1: the old server refuses at the send.
+function moveFlowView(): void {
+  installApi(true);
+  clearGuestSession();
+  const q = new URLSearchParams(location.search);
+  const moved = q.get('moved') === '1'
+    ? { moved_to: 'bob@boson.chat', domain: 'boson.chat', old_account: q.get('old') ?? 'pointer', moved_at: '2026-11-28T10:00:00Z',
+      delete_after: q.get('old') === 'delete' ? '2026-12-28T10:00:00Z' : null }
+    : null;
+  const base = makeAuth(true) as unknown as Record<string, unknown>;
+  const auth = {
+    ...base,
+    request: async (method: string, path: string) => {
+      if (method === 'GET' && path === '/v1/me/move') return { moved, moved_from: q.get('from') };
+      return {};
+    },
+  } as never;
+  const flow: MoveFlow = {
+    domain: 'boson.chat',
+    start: async (from: string) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return { domain: from, name: 'IRC Forever', identity: `alice@${from}`,
+        summary: { displayName: 'Alice', picture: true, servers: 3, channels: 14, networks: 2, settings: true } };
+    },
+    send: async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      if (q.get('refuse') === '1') throw new MoveError('refused', "ircforever.org refused the move: this server only works with servers its admins have approved, and boson.chat isn't one of them");
+      return { identity: 'ada@boson.chat', report: { serversAdded: 3, channelsAdded: 14, networksAdded: 2, settings: true, picture: 'copied' } };
+    },
+    readFile: (text: string) => JSON.parse(text) as never,
+    importFile: async () => ({ identity: 'alice@ircforever.org', report: { serversAdded: 1, channelsAdded: 4, networksAdded: 0, settings: true, picture: 'kept' } }),
+  };
+  render(
+    <AuthProvider service={auth}>
+      <UserSettings open onClose={() => {}} authedHandle="ada" authedEmail="ada@example.com" onSignOut={() => {}}
+        directory={directoryService()} identity={makeIdentity()} auth={auth} initialSection="account" />
+      {q.get('dialog') === '1' && <MoveAccountDialog open flow={flow} onClose={() => {}} />}
+    </AuthProvider>,
+    app(),
+  );
+}
+
 const MEMOS: Memo[] = [
   { id: 'm1', serverId: 's1', serverName: 'Nebula', sender: 'MemoServ', kind: 'memo', read: false,
     text: 'memo from nova: ship is blocked on the TLS cert renewal — can you take a look before the 3pm cut?',
@@ -1813,6 +1862,7 @@ else if (view === 'directory') directoryView();
 else if (view === 'multidir') multiDirView();
 else if (view === 'auth') authView();
 else if (view === 'settings') settingsView();
+else if (view === 'moveflow') moveFlowView();
 else if (view === 'services') servicesView();
 else if (view === 'inbox') inboxView();
 else if (view === 'netsignin') void netSignInView();

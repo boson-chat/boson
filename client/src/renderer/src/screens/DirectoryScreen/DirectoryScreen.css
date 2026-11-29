@@ -590,3 +590,7 @@
   --count-ring: var(--surface);
 }
 .directory-phone-head + .directory-container { padding-top: var(--space-4); }
+
+/* "This account moved to …" (components/MovedNotice). */
+.moved-notice { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; justify-content: space-between; }
+.moved-notice-actions { display: flex; gap: var(--space-2); flex: none; }
