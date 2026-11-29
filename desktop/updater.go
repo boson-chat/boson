@@ -418,7 +418,7 @@ func (u *UpdaterService) stage(payload, target, version string) (string, error) 
 	case "darwin":
 		defer os.Remove(payload)
 		return selfupdate.StageMacApp(payload, target, version)
-	case "windows", "linux":
+	case "windows", "linux", "freebsd":
 		defer os.Remove(payload)
 		entry := "Boson/boson"
 		if u.goos == "windows" {

@@ -463,6 +463,10 @@ func TestLocateRefuses(t *testing.T) {
 	if ie, ok := IsInstallError(err); !ok || ie.Reason != "read-only" {
 		t.Errorf("read-only (linux): %v", err)
 	}
+	_, err = Locate("freebsd", linuxExe)
+	if ie, ok := IsInstallError(err); !ok || ie.Reason != "read-only" {
+		t.Errorf("read-only (freebsd): %v", err)
+	}
 }
 
 func TestWaitForRelaunch(t *testing.T) {
