@@ -1,4 +1,5 @@
-# Builds the app (desktop/, Wails) for macOS, Windows, Linux and Android:
+# Builds the app (desktop/, Wails) for macOS, Windows, Linux, FreeBSD and
+# Android:
 #
 #   macOS    Boson.app in a DMG per architecture (Apple Silicon, Intel),
 #            Developer ID signed with the hardened runtime, notarized and
@@ -9,6 +10,9 @@
 #   Linux    the binary + .desktop entry + icon in a tar.gz (GTK 4 /
 #            WebKitGTK 6.0)
 #            (both: desktop/scripts/package.sh)
+#   FreeBSD  the Linux layout in a tar.gz, amd64 and arm64, built in a
+#            FreeBSD 14 VM against a ported copy of Wails' Linux backend
+#            (package.sh; see the freebsd job)
 #   Android  a sideloadable APK (arm64), signed with our release key
 #            (desktop/scripts/package-android.sh)
 #   iOS      a development-signed IPA + itms-services manifest for the
@@ -21,7 +25,8 @@
 # also attaches them to that GitHub Release under fixed names, which the
 # website's download links point at (…/releases/latest/download/<name>):
 #   Boson-mac-arm64.dmg, Boson-mac-x64.dmg, Boson-windows-x64.zip,
-#   Boson-linux-x86_64.tar.gz, Boson-android.apk, Boson-ios.ipa and
+#   Boson-linux-x86_64.tar.gz, Boson-freebsd-x86_64.tar.gz,
+#   Boson-freebsd-arm64.tar.gz, Boson-android.apk, Boson-ios.ipa and
 #   Boson-ios.plist (when built)
 # plus what the in-app updater (desktop/internal/selfupdate) reads:
 #   Boson-mac-arm64.app.zip, Boson-mac-x64.app.zip (the stapled .app),
@@ -364,6 +369,110 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # FreeBSD, amd64 and arm64, built in a FreeBSD VM (vmactions/freebsd-vm;
+  # arm64 is emulated, so slow) against a mechanical port of Wails' Linux
+  # GTK 4 / WebKitGTK 6.0 backend (desktop/scripts/wailsbsd, via
+  # package.sh). The renderer is built on the runner and synced in. Each
+  # build is smoke-tested in the VM: every library resolves, and it boots
+  # under Xvfb, whose screen it screenshots (boson-freebsd-smoke-<arch>).
+  # A release goes out without FreeBSD if this fails (release-assets).
+  freebsd:
+    name: freebsd-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.arch == 'arm64' && 180 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            vm: x86_64
+            smoke-seconds: 45
+          - arch: arm64
+            vm: aarch64
+            smoke-seconds: 240
+    env:
+      VITE_BOSON_API_URL: https://api.boson.chat
+      VITE_AUTH_URL: https://auth.boson.chat
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: renderer
+        run: |
+          npm ci
+          (cd client && npm run build)
+          echo "VERSION=$(node -p "require('./client/package.json').version")" >> "$GITHUB_ENV"
+          # Not needed in the VM, and the workspace is rsynced in.
+          find . -name node_modules -type d -prune -exec rm -rf {} +
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: desktop/build/.opus
+          key: opus-freebsd-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/build-opus.sh') }}
+
+      # GTK 4 + WebKitGTK 6.0, cmake/pkgconf for the static libopus, Go
+      # (it fetches the toolchain desktop/go.mod names), and Xvfb + xwd for
+      # the smoke test. The prepared VM image is cached.
+      - name: FreeBSD VM
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: '14.4'
+          arch: ${{ matrix.vm }}
+          mem: 8192
+          sync: rsync
+          envs: 'VERSION VITE_BOSON_API_URL VITE_AUTH_URL'
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y gtk4 webkit2-gtk_60 go127 cmake pkgconf bash git file xorg-vfbserver xwd xwininfo dbus
+
+      - name: build (FreeBSD)
+        shell: freebsd {0}
+        run: |
+          set -e
+          freebsd-version; uname -m
+          export PATH="/usr/local/go127/bin:$PATH"; go version
+          SKIP_RENDERER=1 bash desktop/scripts/package.sh
+
+      - name: smoke test (FreeBSD)
+        shell: freebsd {0}
+        run: |
+          SMOKE_SECONDS=${{ matrix.smoke-seconds }} bash desktop/scripts/smoke-freebsd.sh desktop/bin/Boson-*-freebsd-${{ matrix.arch }}.tar.gz smoke
+
+      - name: screenshot
+        if: ${{ !cancelled() && hashFiles('smoke/screen.xwd') != '' }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick
+          convert smoke/screen.xwd smoke/screen.png
+          rm smoke/screen.xwd
+          # A window that never painted is one or two flat colours.
+          colors="$(identify -format '%k' smoke/screen.png)"
+          echo "screenshot: $colors colours"
+          if [ "$colors" -lt 16 ]; then
+            echo "::error::the screenshot is blank ($colors colours)"
+            exit 1
+          fi
+
+      - name: upload smoke test
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boson-freebsd-smoke-${{ matrix.arch }}
+          path: smoke/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boson-desktop-FreeBSD-${{ matrix.arch }}
+          path: desktop/bin/*.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
   # The phone push receivers' decrypt / parsing / filtering, run on the
   # Mac: the iOS extension (Swift, desktop/build/ios/push/tests) and the
   # Android service's plain-Java core (PushCoreTest). No signing needed.
@@ -616,7 +725,7 @@ jobs:
   # the desktop builds.
   release-assets:
     name: release assets + update manifest
-    needs: [build, android, ios]
+    needs: [build, android, ios, freebsd]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
@@ -642,6 +751,13 @@ jobs:
           cp dist/*-mac-x64.app.zip release/Boson-mac-x64.app.zip
           cp dist/*-windows-amd64.zip release/Boson-windows-x64.zip
           cp dist/*-linux-amd64.tar.gz release/Boson-linux-x86_64.tar.gz
+          for a in amd64:x86_64 arm64:arm64; do
+            if ls dist/*-freebsd-"${a%%:*}".tar.gz >/dev/null 2>&1; then
+              cp dist/*-freebsd-"${a%%:*}".tar.gz release/Boson-freebsd-"${a##*:}".tar.gz
+            else
+              echo "::warning::No FreeBSD ${a%%:*} build: the release goes out without it"
+            fi
+          done
           if ls dist/*-android.apk >/dev/null 2>&1; then
             cp dist/*-android.apk release/Boson-android.apk
           else

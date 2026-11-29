@@ -399,3 +399,25 @@ func TestUpdaterWaitsForAFreshReleasesBuild(t *testing.T) {
 		t.Fatalf("automatic check: %+v", s)
 	}
 }
+
+// FreeBSD ships the Linux layout (Boson/boson in a tar.gz) and stages the
+// same way.
+func TestUpdaterStagesFreeBSDPayload(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "boson")
+	os.WriteFile(target, []byte("old"), 0o755)
+	payload := filepath.Join(t.TempDir(), "Boson-freebsd-x86_64.tar.gz")
+	os.WriteFile(payload, linuxPayload(t, "new"), 0o644)
+	u := NewUpdaterService("1.0.0", false, &LinksService{record: true}, t.TempDir())
+	u.goos, u.goarch = "freebsd", "amd64"
+	staged, err := u.stage(payload, target, "1.1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(staged); string(b) != "new" {
+		t.Fatalf("staged %q", b)
+	}
+	if _, err := os.Stat(payload); !os.IsNotExist(err) {
+		t.Error("the download wasn't removed after staging")
+	}
+}

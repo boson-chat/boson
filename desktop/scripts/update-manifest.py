@@ -19,6 +19,8 @@ PAYLOADS = {
     "Boson-mac-x64.app.zip": "darwin-amd64",
     "Boson-windows-x64.zip": "windows-amd64",
     "Boson-linux-x86_64.tar.gz": "linux-amd64",
+    "Boson-freebsd-x86_64.tar.gz": "freebsd-amd64",
+    "Boson-freebsd-arm64.tar.gz": "freebsd-arm64",
     "Boson-android.apk": "android-arm64",
 }
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")

@@ -54,7 +54,7 @@ func Locate(goos, exe string) (string, error) {
 					"Quit Boson, move it to your Applications folder, and open it from there.", filepath.Dir(bundle))}
 		}
 		return bundle, nil
-	case "windows", "linux":
+	case "windows", "linux", "freebsd":
 		if !writableDir(filepath.Dir(exe)) {
 			hint := "Update it the way you installed it, or download the new version from the release page."
 			if goos == "windows" {
