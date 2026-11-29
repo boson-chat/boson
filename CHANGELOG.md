@@ -1,3 +1,9 @@
+## [0.109.0](https://github.com/boson-chat/boson/compare/v0.108.0...v0.109.0) (2026-11-29)
+
+### Features
+
+* **desktop:** FreeBSD build (amd64, arm64) ([#185](https://github.com/boson-chat/boson/issues/185)) ([917f8e6](https://github.com/boson-chat/boson/commit/917f8e6c527b2d865000e7f4abd3ea3ff72fc300)), closes [#cgo](https://github.com/boson-chat/boson/issues/cgo)
+
 ## [0.108.0](https://github.com/boson-chat/boson/compare/v0.107.0...v0.108.0) (2026-11-29)
 
 ### Features
