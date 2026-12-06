@@ -3,10 +3,12 @@
 // (engine/cmd/wasm), then serves one engine session per MessagePort the
 // page sends (platform/web/engine.ts).
 import 'boson-wasm-exec';
+import pkg from '../../../../../package.json';
 import type { EngineWorkerReply, EngineWorkerRequest, SessionMessage } from './engine';
 
 interface GoEngine {
   setGateway(url: string): void;
+  setVersion?(v: string): void;
   open(onFrame: (frame: string) => void, onClosed: () => void): { send(frame: string): void; close(): void };
 }
 
@@ -35,6 +37,7 @@ async function load(wasmUrl: string, gatewayUrl: string): Promise<GoEngine> {
   await ready;
   const e = self.bosonEngine!;
   e.setGateway(gatewayUrl);
+  e.setVersion?.(pkg.version); // named in the CTCP VERSION reply
   return e;
 }
 

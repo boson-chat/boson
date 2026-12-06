@@ -2,8 +2,6 @@ package irc
 
 import (
 	"context"
-	"fmt"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -554,8 +552,8 @@ func isTypingOnly(tags map[string]string) bool {
 // (someone spamming VERSION/PING at us or at a channel) would otherwise make
 // us answer every one unpaced and get us killed for excess flood. Replies are
 // coalesced per (requester, command) and dropped while the bucket is low —
-// the classic client-side CTCP flood protection. The reply bodies are the
-// same as girc's.
+// the classic client-side CTCP flood protection. VERSION and SOURCE name
+// Boson (version.go); the other replies are girc's.
 //
 // FINGER (needs girc's unexported idle clock) keeps girc's own handler, as
 // does the ERRMSG girc sends for unknown CTCP commands; both are rare.
@@ -578,17 +576,8 @@ func (c *Client) installCTCPReplies() {
 	}
 	c.girc.CTCP.Set(girc.CTCP_PING, func(_ *girc.Client, e girc.CTCPEvent) { reply(e, e.Text) })
 	c.girc.CTCP.Set(girc.CTCP_PONG, func(_ *girc.Client, e girc.CTCPEvent) { reply(e, "") })
-	c.girc.CTCP.Set(girc.CTCP_VERSION, func(cl *girc.Client, e girc.CTCPEvent) {
-		if v := cl.Config.Version; v != "" {
-			reply(e, v)
-			return
-		}
-		reply(e, fmt.Sprintf("girc (github.com/lrstanley/girc) using %s (%s, %s)",
-			runtime.Version(), runtime.GOOS, runtime.GOARCH))
-	})
-	c.girc.CTCP.Set(girc.CTCP_SOURCE, func(_ *girc.Client, e girc.CTCPEvent) {
-		reply(e, "https://github.com/lrstanley/girc")
-	})
+	c.girc.CTCP.Set(girc.CTCP_VERSION, func(_ *girc.Client, e girc.CTCPEvent) { reply(e, ctcpVersion()) })
+	c.girc.CTCP.Set(girc.CTCP_SOURCE, func(_ *girc.Client, e girc.CTCPEvent) { reply(e, SourceURL) })
 	c.girc.CTCP.Set(girc.CTCP_TIME, func(_ *girc.Client, e girc.CTCPEvent) {
 		reply(e, ":"+time.Now().Format(time.RFC1123Z))
 	})
