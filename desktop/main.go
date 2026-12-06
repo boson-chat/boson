@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/boson-chat/boson/desktop/internal/selfupdate"
+	"github.com/boson-chat/boson/engine/irc"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -91,6 +92,7 @@ func main() {
 		// Which key protects the secure store (and why not the OS keychain).
 		log.Printf("secure store: mode=%s data=%s", secure.modeReport(), dataDir)
 	}
+	irc.SetAppVersion(appVersion) // named in the CTCP VERSION reply
 	engine := &EngineService{}
 	spotify := NewSpotifyService()
 	// iOS has no self-update (the renderer hides it); dev builds check only

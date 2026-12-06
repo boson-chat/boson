@@ -6,6 +6,7 @@
 // worker calls the functions this installs on its global scope:
 //
 //	bosonEngine.setGateway(url)            the IRC gateway's WebSocket URL
+//	bosonEngine.setVersion(v)              the app's release, for CTCP VERSION
 //	bosonEngine.open(onFrame, onClosed) →  {send(frame), close()}
 //
 // Each open() is one engine session (what one WebSocket is for `engine
@@ -25,6 +26,12 @@ func main() {
 	api.Set("setGateway", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) > 0 {
 			irc.SetGatewayURL(args[0].String())
+		}
+		return nil
+	}))
+	api.Set("setVersion", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) > 0 {
+			irc.SetAppVersion(args[0].String())
 		}
 		return nil
 	}))
