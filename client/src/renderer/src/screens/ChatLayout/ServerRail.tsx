@@ -3,7 +3,7 @@ import { useState } from 'preact/hooks';
 import { ConfirmDialog, Count, Menu, MenuItem, StatusDot } from '@boson/shared';
 import { createPortal } from 'preact/compat';
 import type { BouncerUpstreamState, EngineState } from '../../modules/engine';
-import { isNarrow } from '../../shared/narrow';
+import { isNarrow, useNarrow } from '../../shared/narrow';
 import { BottomSheet, type SheetAction } from './BottomSheet';
 import { useLongPress } from './long-press';
 import './ServerRail.css';
@@ -116,7 +116,10 @@ export function ServerRail({
   // drop, so nothing jumps around under the pointer.
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<DropTarget | null>(null);
-  const canReorder = !!(servers && onSelectServer && onReorderServers) && tiles.length > 1;
+  // Not on a phone: there a held tile would start the browser's own drag
+  // (lifting the tile's image) instead of opening the long-press sheet.
+  const narrow = useNarrow();
+  const canReorder = !narrow && !!(servers && onSelectServer && onReorderServers) && tiles.length > 1;
   const endDrag = (): void => { setDragging(null); setDrop(null); };
   const dragOverTile = (e: DragEvent, serverId: string): void => {
     if (!dragging) return;

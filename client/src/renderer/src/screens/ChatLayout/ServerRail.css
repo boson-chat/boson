@@ -30,6 +30,11 @@
   cursor: pointer;
   transition: all var(--motion-fast) var(--ease-standard);
   position: relative;
+  /* A held tile opens its long-press sheet: no text selection, and no
+     iOS callout (copy / save image) for its icon. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   /* No overflow:hidden — the unread/mention badge and the active bar are pinned
      just outside the tile and would otherwise be clipped. The edge-to-edge
      icon rounds itself via border-radius:inherit instead. */
@@ -47,6 +52,10 @@
   object-fit: cover;
   display: block;
   border-radius: inherit; /* round the image itself (tile no longer clips) */
+  /* Touches land on the tile, not the image: a long press is the tile's,
+     never the browser's image menu. */
+  pointer-events: none;
+  -webkit-touch-callout: none;
 }
 
 /* Icon tiles drop the 1px border so the image is truly edge-to-edge (the

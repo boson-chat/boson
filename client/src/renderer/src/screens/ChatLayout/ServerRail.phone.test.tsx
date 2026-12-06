@@ -105,4 +105,20 @@ describe('ServerRail on a phone', () => {
     fireEvent.mouseEnter(btn);
     expect(document.querySelector('.server-rail-tooltip')?.textContent).toBe('Libera.Chat');
   });
+  it("isn't draggable, so a held tile opens its sheet instead of the browser's drag", () => {
+    phoneWidth(true);
+    render(<ServerRail servers={[tile(), tile({ serverId: 's2', name: 'OFTC' })]} activeServerId="s1"
+      onBrowseServers={vi.fn()} onSelectServer={vi.fn()} onReorderServers={vi.fn()} onOpenServerSettings={vi.fn()} />);
+    const tiles = document.querySelectorAll('.server-item:not(.server-item-add)');
+    expect(tiles).toHaveLength(2);
+    for (const t of tiles) expect(t.getAttribute('draggable')).not.toBe('true');
+  });
+
+  it('stays draggable on a wide window', () => {
+    phoneWidth(false);
+    render(<ServerRail servers={[tile(), tile({ serverId: 's2', name: 'OFTC' })]} activeServerId="s1"
+      onBrowseServers={vi.fn()} onSelectServer={vi.fn()} onReorderServers={vi.fn()} onOpenServerSettings={vi.fn()} />);
+    const t = document.querySelector('.server-item:not(.server-item-add)');
+    expect(t?.getAttribute('draggable')).toBe('true');
+  });
 });
