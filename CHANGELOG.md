@@ -1,3 +1,9 @@
+## [0.110.1](https://github.com/boson-chat/boson/compare/v0.110.0...v0.110.1) (2026-12-06)
+
+### Bug Fixes
+
+* **client:** a long press on a server tile opens its sheet on phones ([#187](https://github.com/boson-chat/boson/issues/187)) ([50cef91](https://github.com/boson-chat/boson/commit/50cef91235145110adcbbc30fa21b1bd8241d637))
+
 ## [0.110.0](https://github.com/boson-chat/boson/compare/v0.109.0...v0.110.0) (2026-12-06)
 
 ### Features
