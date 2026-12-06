@@ -41,6 +41,11 @@ export interface SavedServer {
   // restored on launch, still listed under Directory → Bouncer, and routed
   // the same way when connected again (which clears this).
   parked?: boolean;
+  // The account from elsewhere this server was signed in with ("Continue as
+  // alice@boson.chat": a federated sign-in). Synced with the session, so
+  // signing in again (after signing out, or on another device) signs in to
+  // this server as the same account instead of connecting as a guest.
+  account?: string;
 }
 
 export interface SavedServerSession {
@@ -152,7 +157,11 @@ export class SessionStore {
       // carries host/name updates but no `bouncer` field (e.g. a directory
       // reconnect) — otherwise toggling routing would be wiped on reconnect.
       const prev = current.servers[idx]!.server;
-      current.servers[idx]!.server = { ...server, bouncer: server.bouncer ?? prev.bouncer };
+      const next: SavedServer = { ...server, bouncer: server.bouncer ?? prev.bouncer };
+      // The same for the account it signs in with, unless this says.
+      if (!('account' in server) && prev.account) next.account = prev.account;
+      if (next.account === undefined) delete next.account;
+      current.servers[idx]!.server = next;
     }
     if (!current.activeServerId) current.activeServerId = server.id;
     this.save(current);

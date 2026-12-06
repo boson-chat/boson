@@ -6,6 +6,7 @@
 
 import { sanitizeIrcNick } from '../identity/nick';
 import type { IrcEvent } from '../engine';
+import type { Session } from '../auth/auth.service';
 import type { NetworkAccounts, NetworkLink } from './network-accounts';
 
 export interface IrcLogin {
@@ -14,6 +15,9 @@ export interface IrcLogin {
   token?: string;
   // The nick to use: the network account's username (absent: the usual).
   nick?: string;
+  // The account from elsewhere it signed in as (alice@boson.chat), for a
+  // federated sign-in.
+  identity?: string;
 }
 
 export interface IrcLoginOptions {
@@ -24,6 +28,10 @@ export interface IrcLoginOptions {
   // Connect as a guest this time even if signed in (after the user chose
   // that when the IRC server refused the token).
   guest?: boolean;
+  // The account from elsewhere this server was signed in with before
+  // (SavedServer.account): with no session here, it signs in as that one
+  // again, without asking, when that account is signed in.
+  account?: string;
 }
 
 // Works out the IRC login for host's network. 'cancel': the user closed the
@@ -41,6 +49,9 @@ export async function resolveIrcLogin(
   // like any other (network-accounts.ts mainAsNetwork).
   const main = link.main && !accounts.mainAsNetwork();
   let session = accounts.sessionFor(link);
+  if (!session && !main && opts.account && !accounts.guestChosen(host)) {
+    session = await signInAgain(accounts, link, opts.account);
+  }
   if (!session) {
     const guestOk = await accounts.guestAllowed(link);
     // The app's own networks don't ask app-wide guests again (they chose
@@ -65,7 +76,22 @@ export async function resolveIrcLogin(
   // app's own account: the IRC account is this server's, while the
   // profile (handle, avatar) comes from the home account.
   const nick = main && !session.federated ? undefined : sanitizeIrcNick(session.federated?.handle || session.user.username) || undefined;
-  return { link, token, ...(nick ? { nick } : {}) };
+  const identity = session.federated?.identity;
+  return { link, token, ...(nick ? { nick } : {}), ...(identity ? { identity } : {}) };
+}
+
+// Signs in to link's network as the account from elsewhere it was signed in
+// with before, if that account is signed in here; null otherwise (or when
+// the sign-in fails: then it's as if it hadn't been).
+async function signInAgain(accounts: NetworkAccounts, link: NetworkLink, identity: string): Promise<Session | null> {
+  try {
+    const home = (await accounts.homeAccounts(link)).find((h) => h.identity.toLowerCase() === identity.toLowerCase());
+    if (!home) return null;
+    await accounts.signInFederated(link, home);
+    return accounts.sessionFor(link);
+  } catch {
+    return null;
+  }
 }
 
 // The IRC server's "no guests here" (Ergo accounts.require-sasl: FAIL *

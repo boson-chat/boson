@@ -2640,14 +2640,19 @@ describe('DirectoryBloc', () => {
   describe('network accounts (self-hosted sign-in)', () => {
     // A stand-in for NetworkAccounts: irc.net.org's network has its own
     // auth service; the user may or may not be signed in to it.
-    function fakeAccounts(o: { signedIn?: boolean; guestOk?: boolean } = {}) {
+    // federated: the session there is alice@boson.chat's, "Continue as"
+    // made (handle alice-bosonchat); signing in as it again works.
+    function fakeAccounts(o: { signedIn?: boolean; guestOk?: boolean; federated?: boolean } = {}) {
       let signedIn = o.signedIn ?? false;
+      const fedSession = { user: { username: 'alice-bosonchat' }, federated: { identity: 'alice@boson.chat', handle: 'alice-bosonchat' } };
       const link = { host: 'irc.net.org', authUrl: 'https://auth.net.org', main: false };
       const prompts: Array<{ reason: string; allowGuest: boolean; resolve: (r: string) => void }> = [];
       const guest = new Set<string>();
       const accounts = {
         discover: vi.fn(async (h: string) => (h === 'irc.net.org' ? link : null)),
-        sessionFor: () => (signedIn ? { user: { username: 'alice' } } : null),
+        sessionFor: () => (signedIn ? (o.federated ? fedSession : { user: { username: 'alice' } }) : null),
+        homeAccounts: vi.fn(async () => (o.federated ? [{ identity: 'alice@boson.chat' }] : [])),
+        signInFederated: vi.fn(async () => { signedIn = true; return fedSession; }),
         ircToken: vi.fn(async () => (signedIn ? 'net-token' : null)),
         guestAllowed: vi.fn(async () => o.guestOk ?? true),
         guestChosen: (h: string) => guest.has(h),
@@ -2658,7 +2663,7 @@ describe('DirectoryBloc', () => {
       return { accounts, prompts, signIn: () => { signedIn = true; } };
     }
 
-    async function netBloc(accounts: unknown) {
+    async function netBloc(accounts: unknown, sessionStore = new SessionStore(memoryStorage())) {
       const engine = fakeEngine();
       const server = fakeServer('net', { hostname: 'irc.net.org' });
       const bloc = new DirectoryBloc({
@@ -2666,7 +2671,7 @@ describe('DirectoryBloc', () => {
         directory: fakeDirectory({ user: fakeUser('alice-handle'), servers: [server] }),
         identity: fakeIdentity(),
         engine: engine.client,
-        sessionStore: new SessionStore(memoryStorage()),
+        sessionStore,
         netAccounts: accounts as never,
       });
       await flushPromises(4);
@@ -2679,6 +2684,44 @@ describe('DirectoryBloc', () => {
       await bloc.connect(server);
       expect(engine.connectCalls[0]).toMatchObject({ oauthbearer: { token: 'net-token' }, nick: 'alice' });
       expect(accounts.promptSignIn).not.toHaveBeenCalled();
+      bloc.dispose();
+    });
+
+    it('remembers on the saved server the account from elsewhere it signed in with', async () => {
+      const { accounts } = fakeAccounts({ signedIn: true, federated: true });
+      const sessionStore = new SessionStore(memoryStorage());
+      const { bloc, engine, server } = await netBloc(accounts, sessionStore);
+      await bloc.connect(server);
+      expect(engine.connectCalls[0]).toMatchObject({ oauthbearer: { token: 'net-token' }, nick: 'alice-bosonchat' });
+      expect(sessionStore.load()?.servers[0]?.server.account).toBe('alice@boson.chat');
+      bloc.dispose();
+    });
+
+    it('after signing out and back in, a restore signs in as that account again instead of as a guest', async () => {
+      // The app's sign-out signed out of the network too; the saved server
+      // (synced back on sign-in) says which account it used.
+      const { accounts } = fakeAccounts({ federated: true });
+      const sessionStore = new SessionStore(memoryStorage());
+      sessionStore.upsertServer({ id: 'net', name: 'net', hostname: 'irc.net.org', port: 6697, tls: true, account: 'alice@boson.chat' });
+      const { bloc, engine } = await netBloc(accounts, sessionStore);
+      await vi.waitFor(() => expect(engine.connectCalls).toHaveLength(1));
+      expect(accounts.signInFederated).toHaveBeenCalledTimes(1);
+      expect(engine.connectCalls[0]).toMatchObject({ oauthbearer: { token: 'net-token' }, nick: 'alice-bosonchat' });
+      expect(accounts.promptSignIn).not.toHaveBeenCalled();
+      expect(sessionStore.load()?.servers[0]?.server.account).toBe('alice@boson.chat');
+      bloc.dispose();
+    });
+
+    it('a guest by choice there forgets the account', async () => {
+      const { accounts } = fakeAccounts({ federated: true });
+      accounts.setGuestChosen('irc.net.org', true);
+      const sessionStore = new SessionStore(memoryStorage());
+      sessionStore.upsertServer({ id: 'net', name: 'net', hostname: 'irc.net.org', port: 6697, tls: true, account: 'alice@boson.chat' });
+      const { bloc, engine } = await netBloc(accounts, sessionStore);
+      await vi.waitFor(() => expect(engine.connectCalls).toHaveLength(1));
+      expect(engine.connectCalls[0]?.oauthbearer).toBeUndefined();
+      expect(accounts.signInFederated).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(sessionStore.load()?.servers[0]?.server.account).toBeUndefined());
       bloc.dispose();
     });
 

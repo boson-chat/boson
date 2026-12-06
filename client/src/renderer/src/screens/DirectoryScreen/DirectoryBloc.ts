@@ -2297,15 +2297,28 @@ export class DirectoryBloc {
     // logs in upstream itself.
     let oauthbearer: { token: string } | undefined;
     let loginLink: NetworkLink | null = null;
+    // The account from elsewhere it signs in with (SavedServer.account):
+    // signed in as again after the app was signed out and back in, or on
+    // another device. Kept as it was unless this connect says otherwise.
+    const savedAccount = this.sessionStore.load()?.servers.find((s) => s.server.id === server.id)?.server.account
+      ?? (server as SavedServer).account;
+    let account = savedAccount;
     if (!viaBouncer) {
       const guestOnce = this.guestOnce.delete(server.id);
-      const login = await resolveIrcLogin(this.netAccounts(), server.hostname, {
+      const accounts = this.netAccounts();
+      const login = await resolveIrcLogin(accounts, server.hostname, {
         interactive: opts.focus !== false && !this.restoring,
         serverName: server.name,
         guest: guestOnce,
+        ...(savedAccount ? { account: savedAccount } : {}),
       });
       if (login === 'cancel') return;
       loginLink = login.link;
+      // Signed in: as that account from elsewhere, or (a local account, which
+      // only signs in by asking) none to sign in as by itself. A guest by
+      // choice: none either.
+      if (login.token) account = login.identity;
+      else if (guestOnce || (login.link && accounts?.guestChosen(server.hostname))) account = undefined;
       // The wait (discovery, maybe a sign-in) may have let synced
       // credentials land (NickServ password, SASL): use the current ones.
       const latest = credStore.get(server.id);
@@ -2606,7 +2619,7 @@ export class DirectoryBloc {
     // across launches. `upsertServer` refreshes name/host details too.
     this.sessionStore.upsertServer({
       id: server.id, name: server.name, hostname: server.hostname,
-      port: server.port, tls: server.tls,
+      port: server.port, tls: server.tls, account,
     });
 
     // Re-render trigger only — ChatService state changes need to flow into

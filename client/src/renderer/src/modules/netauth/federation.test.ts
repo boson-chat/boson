@@ -320,6 +320,75 @@ describe('federated sign-in', () => {
     expect((login as { token: string }).token).toMatch(/^at-auth\.remote\.org/);
   });
 
+  describe('signing in again as the account a server was signed in with (SavedServer.account)', () => {
+    // Signed in to the remote as alice@boson.chat, then the app signed out
+    // (which signs out of every network) and back in to boson.chat.
+    async function signedOutAndBackIn() {
+      // The fake servers read it as they answer: set later to refuse then.
+      const o: Parameters<typeof setup>[0] = { handle: 'alice-bosonchat' };
+      const s = setup(o);
+      await s.mainAuth.signIn('alice', 'pw');
+      const remote = (await s.accounts.discover('irc.remote.org'))!;
+      await s.accounts.signInFederated(remote, (await s.accounts.homeAccounts(remote))[0]!);
+      await s.accounts.clearForSignOut();
+      expect(s.accounts.sessionFor(remote)).toBeNull();
+      s.seen.length = 0;
+      return { ...s, o };
+    }
+
+    it('a restore signs in as it again, without asking, instead of connecting as a guest', async () => {
+      const { accounts, seen } = await signedOutAndBackIn();
+      const prompt = vi.spyOn(accounts, 'promptSignIn');
+      const login = await resolveIrcLogin(accounts, 'irc.remote.org', { interactive: false, serverName: 'Remote', account: 'alice@boson.chat' });
+      expect(login).toMatchObject({ nick: 'alice-bosonchat', identity: 'alice@boson.chat' });
+      expect((login as { token: string }).token).toMatch(/^at-auth\.remote\.org/);
+      expect(seen.some((r) => r.path === '/v1/federation/login' && r.origin === REMOTE)).toBe(true);
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    it('and a connect the user started does too, without the sign-in dialog', async () => {
+      const { accounts } = await signedOutAndBackIn();
+      const prompt = vi.spyOn(accounts, 'promptSignIn');
+      const login = await resolveIrcLogin(accounts, 'irc.remote.org', { interactive: true, serverName: 'Remote', account: 'alice@boson.chat' });
+      expect(login).toMatchObject({ identity: 'alice@boson.chat' });
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    it('without one, a restore still connects as a guest', async () => {
+      const { accounts, seen } = await signedOutAndBackIn();
+      const login = await resolveIrcLogin(accounts, 'irc.remote.org', { interactive: false, serverName: 'Remote' });
+      expect(login).toEqual({ link: expect.objectContaining({ host: 'irc.remote.org' }) });
+      expect(seen.some((r) => r.path === '/v1/federation/login')).toBe(false);
+    });
+
+    it("not as an account that isn't signed in here", async () => {
+      const { accounts, seen } = await signedOutAndBackIn();
+      const login = await resolveIrcLogin(accounts, 'irc.remote.org', { interactive: false, serverName: 'Remote', account: 'bob@boson.chat' });
+      expect(login).toEqual({ link: expect.objectContaining({ host: 'irc.remote.org' }) });
+      expect(seen.some((r) => r.path === '/v1/federation/assertions')).toBe(false);
+    });
+
+    it('a refused sign-in connects as a guest, as before', async () => {
+      const { accounts, o } = await signedOutAndBackIn();
+      o!.remoteError = { status: 403, error: 'federation_refused' };
+      const login = await resolveIrcLogin(accounts, 'irc.remote.org', { interactive: false, serverName: 'Remote', account: 'alice@boson.chat' });
+      expect(login).toEqual({ link: expect.objectContaining({ host: 'irc.remote.org' }) });
+    });
+
+    it('not after the user signed out of that network on purpose', async () => {
+      const { accounts, mainAuth, seen } = setup();
+      await mainAuth.signIn('alice', 'pw');
+      const remote = (await accounts.discover('irc.remote.org'))!;
+      await accounts.signInFederated(remote, (await accounts.homeAccounts(remote))[0]!);
+      await accounts.signOut(REMOTE);
+      expect(accounts.guestChosen('irc.remote.org')).toBe(true);
+      seen.length = 0;
+      const login = await resolveIrcLogin(accounts, 'irc.remote.org', { interactive: false, serverName: 'Remote', account: 'alice@boson.chat' });
+      expect(login).toEqual({ link: expect.objectContaining({ host: 'irc.remote.org' }) });
+      expect(seen.some((r) => r.path === '/v1/federation/login')).toBe(false);
+    });
+  });
+
   it('refreshes the remote session itself and keeps it federated', async () => {
     const { accounts, mainAuth, seen } = setup();
     await mainAuth.signIn('alice', 'pw');

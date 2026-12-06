@@ -447,6 +447,10 @@ export class NetworkAccounts {
     const key = normalizeAuthBase(authUrl);
     if (key === this.main && !this.mainAsNetwork()) return;
     await this.service(key).signOut();
+    // Signed out of this network on purpose: its servers connect as a
+    // guest from now on, and don't sign in again by themselves
+    // (SavedServer.account) until the user signs in.
+    for (const h of this.known.find((k) => normalizeAuthBase(k.authUrl) === key)?.hosts ?? []) this.setGuestChosen(h, true);
   }
 
   // Forgets a network entirely (Settings → Accounts → Remove).
