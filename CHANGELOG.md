@@ -1,3 +1,9 @@
+## [0.110.2](https://github.com/boson-chat/boson/compare/v0.110.1...v0.110.2) (2026-12-06)
+
+### Bug Fixes
+
+* **client:** sign in to a server as the same account after signing in again ([#188](https://github.com/boson-chat/boson/issues/188)) ([93c916a](https://github.com/boson-chat/boson/commit/93c916aed0ef2ad921f9d4055a4d1352c8aeb3c9))
+
 ## [0.110.1](https://github.com/boson-chat/boson/compare/v0.110.0...v0.110.1) (2026-12-06)
 
 ### Bug Fixes
