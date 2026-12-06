@@ -1,3 +1,9 @@
+## [0.110.0](https://github.com/boson-chat/boson/compare/v0.109.0...v0.110.0) (2026-12-06)
+
+### Features
+
+* **engine:** answer CTCP VERSION and SOURCE as Boson ([#186](https://github.com/boson-chat/boson/issues/186)) ([343c462](https://github.com/boson-chat/boson/commit/343c4622f46768ac94e689d6a338ac5899175b27))
+
 ## [0.109.0](https://github.com/boson-chat/boson/compare/v0.108.0...v0.109.0) (2026-11-29)
 
 ### Features
