@@ -1848,6 +1848,12 @@ export class DirectoryBloc {
           const last = diagnostics[diagnostics.length - 1];
           return last ? `${base} Bouncer said: "${last}"` : base;
         };
+        // The web gateway refusing the bouncer (a port it doesn't allow, an
+        // internal address…) isn't the bouncer's doing: say so instead.
+        const refusal = (): string | null => {
+          const why = diagnostics.find((d) => /^Gateway refused \(/.test(d));
+          return why ? gatewayRefusalText(why, profile.port) : null;
+        };
         const finish = (err?: Error): void => {
           if (settled) return;
           settled = true;
@@ -1874,7 +1880,7 @@ export class DirectoryBloc {
         });
         unsubState = session.onState((s) => {
           if (s === 'disconnected') {
-            finish(new Error(withDiag(gotWelcome
+            finish(new Error(refusal() ?? withDiag(gotWelcome
               ? 'Bouncer connection closed during discovery.'
               : 'Bouncer closed the connection — check your credentials (and the self-signed-cert option if it applies).')));
           }
@@ -1913,7 +1919,7 @@ export class DirectoryBloc {
           }
           // Capture diagnostics before welcome: any NOTICE, or an error
           // numeric (4xx/5xx). These reveal why ZNC isn't completing login.
-          if (!gotWelcome && e.Message && (e.Kind === 'NOTICE' || /^[45]\d\d$/.test(e.Kind))) {
+          if (!gotWelcome && e.Message && (e.Kind === 'NOTICE' || e.Kind === 'ERROR' || /^[45]\d\d$/.test(e.Kind))) {
             diagnostics.push(e.Message);
           }
           if (e.From === '*status' && (e.Kind === 'PRIVMSG' || e.Kind === 'NOTICE')) {
@@ -2779,5 +2785,23 @@ export class DirectoryBloc {
     if (opts.sendDisconnect && !c.session.isDisposed()) {
       c.session.disconnect();
     }
+  }
+}
+
+// gatewayRefusalText explains a web gateway's refusal ("Gateway refused
+// (<code>): <reason>", stack images/webircgateway) of the bouncer at port.
+export function gatewayRefusalText(line: string, port: number): string {
+  const m = /^Gateway refused \((\w+)\):\s*(.*)$/.exec(line.trim());
+  const code = m?.[1] ?? '';
+  const reason = m?.[2] || line;
+  switch (code) {
+    case 'port':
+      return `This server's web gateway won't connect to port ${port}: it only allows IRC ports (like 6697). `
+        + 'Use an IRC port for your bouncer if it has one, ask the server\'s admin to allow this port, or use the desktop app.';
+    case 'address':
+      return 'This server\'s web gateway won\'t connect to your bouncer\'s address: it only reaches public servers. '
+        + 'Use the bouncer\'s public address, or the desktop app.';
+    default:
+      return `This server's web gateway refused to connect to your bouncer: ${reason}`;
   }
 }

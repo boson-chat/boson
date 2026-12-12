@@ -2540,6 +2540,18 @@ describe('DirectoryBloc', () => {
       bloc.dispose();
     });
 
+    it('says when the web gateway refused the bouncer, not "check your credentials"', async () => {
+      const { bloc, engine } = await makeBloc();
+      const p = bloc.discoverBouncerNetworks();
+      const probe = engine.sessionFor('__bouncer-probe__');
+      probe._emitEvent({ Kind: 'ERROR', From: '', Target: '', Message: 'Gateway refused (port): port 4353 is not an IRC port', Raw: '' });
+      probe._setState('disconnected');
+      const err = await p.catch((e: Error) => e);
+      expect(String(err)).toMatch(/web gateway won't connect to port/);
+      expect(String(err)).not.toMatch(/credentials/);
+      bloc.dispose();
+    });
+
     it('rejects discovery when the bouncer profile is disabled', async () => {
       const storage = memoryStorage();
       const sessionStore = new SessionStore(storage);
