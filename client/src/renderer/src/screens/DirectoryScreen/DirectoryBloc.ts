@@ -1130,8 +1130,12 @@ export class DirectoryBloc {
     // moved to /v1 keys it by the legacy uuid, the listing now says `net_…`:
     // that's this server, keep its id (saved channels, bouncer route and
     // synced secrets are keyed by it) instead of opening a second connection.
-    if (!this.connections.has(server.id)) {
-      const twin = [...this.connections.values()].find((c) => findListing(c.server, [server]) !== undefined);
+    //
+    // Never for bouncer networks: every one of them has the bouncer's
+    // host:port, so an address match would take "Connect libera" to the
+    // already-open network next to it instead of opening libera.
+    if (!this.connections.has(server.id) && !isBouncerRoute(server)) {
+      const twin = [...this.connections.values()].find((c) => !isBouncerRoute(c.server) && findListing(c.server, [server]) !== undefined);
       if (twin) server = { ...server, id: twin.serverId };
     }
     const existing = this.connections.get(server.id);
@@ -2780,4 +2784,11 @@ export class DirectoryBloc {
       c.session.disconnect();
     }
   }
+}
+
+// A saved bouncer network (routed through the user's bouncer profile): its
+// host:port is the bouncer's, shared by all of them, so it is only ever the
+// same server as another by id.
+function isBouncerRoute(server: Server | SavedServer): boolean {
+  return 'bouncer' in server && server.bouncer?.route === true;
 }
