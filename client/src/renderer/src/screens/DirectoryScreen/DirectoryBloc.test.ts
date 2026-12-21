@@ -2427,6 +2427,24 @@ describe('DirectoryBloc', () => {
       bloc.dispose();
     });
 
+    it('connects a second bouncer network while another is open (same bouncer host:port)', async () => {
+      const { bloc, engine } = await makeBloc();
+      bloc.addBouncerNetwork({ name: 'IRCForever', network: 'IRCForever' });
+      bloc.addBouncerNetwork({ name: 'libera', network: 'libera' });
+      const [first, second] = bloc.bouncerNetworks();
+      bloc.connectBouncerNetwork(first!.id);
+      await flushPromises(2);
+      engine.sessionFor(first!.id)._setState('connected');
+
+      bloc.connectBouncerNetwork(second!.id);
+      await flushPromises(2);
+      expect(engine.connectCalls).toHaveLength(2);
+      expect(engine.connectCalls[1]!.serverId).toBe(second!.id);
+      expect(engine.connectCalls[1]!.serverPass).toBe('me/libera:pw');
+      expect(bloc.getState().connections.map((c) => c.serverId).sort()).toEqual([first!.id, second!.id].sort());
+      bloc.dispose();
+    });
+
     it('surfaces bouncer upstream state on the connection + chat serverInfo', async () => {
       const { bloc, engine } = await makeBloc();
       bloc.addBouncerNetwork({ name: 'Libera', network: 'libera' });
