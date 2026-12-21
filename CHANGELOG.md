@@ -1,3 +1,9 @@
+## [0.110.3](https://github.com/boson-chat/boson/compare/v0.110.2...v0.110.3) (2026-12-21)
+
+### Bug Fixes
+
+* **client:** Connect on a second bouncer network opened the first one ([#189](https://github.com/boson-chat/boson/issues/189)) ([b9f6e0c](https://github.com/boson-chat/boson/commit/b9f6e0c0c4e7ba42443f484ef98fea176502c95c))
+
 ## [0.110.2](https://github.com/boson-chat/boson/compare/v0.110.1...v0.110.2) (2026-12-06)
 
 ### Bug Fixes
