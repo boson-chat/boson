@@ -1,3 +1,9 @@
+## [0.110.4](https://github.com/boson-chat/boson/compare/v0.110.3...v0.110.4) (2026-12-22)
+
+### Bug Fixes
+
+* **client:** the join dialog fetches the channel list itself, with Refresh ([#190](https://github.com/boson-chat/boson/issues/190)) ([58d6c1b](https://github.com/boson-chat/boson/commit/58d6c1baff63ba7e9c1fb62b2a8f0ecf67c0f3d5))
+
 ## [0.110.3](https://github.com/boson-chat/boson/compare/v0.110.2...v0.110.3) (2026-12-21)
 
 ### Bug Fixes
