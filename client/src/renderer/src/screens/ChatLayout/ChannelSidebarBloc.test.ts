@@ -1,7 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ChatChannel } from '../../modules/chat';
 import {
+  CHANNEL_DIRECTORY_STALE_MS,
   ChannelSidebarBloc,
+  directoryNeedsFetch,
+  type ChannelDirectoryInfo,
   type ChannelSidebarState,
 } from './ChannelSidebarBloc';
 
@@ -296,5 +299,73 @@ describe('ChannelSidebarBloc channel order', () => {
     expect(s.realChannels.map((c) => c.name)).toEqual(['#c', '#a', '#b']);
     expect(s.dms.map((c) => c.name)).toEqual(['bob', 'alice']);
     expect(s.customOrder).toBe(true);
+  });
+});
+
+// Opening the Join browser asks for the channel list when it's missing or
+// old, so one lost LIST after connecting can't leave it empty all session.
+describe('ChannelSidebarBloc channel directory fetch', () => {
+  const NOW = 1_000_000_000;
+  function blocWith(dir: ChannelDirectoryInfo) {
+    const refresh = vi.fn();
+    const bloc = new ChannelSidebarBloc({
+      getChannels: () => [],
+      onJoin: () => {},
+      getDirectory: () => dir,
+      onRefreshDirectory: refresh,
+      now: () => NOW,
+    });
+    return { bloc, refresh };
+  }
+
+  it('opening with no list requests one', () => {
+    const { bloc, refresh } = blocWith({ status: 'idle', count: 0, updatedAt: null });
+    bloc.openJoinModal();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('opening with a fresh list does not', () => {
+    const { bloc, refresh } = blocWith({ status: 'ready', count: 12, updatedAt: NOW - 60_000 });
+    bloc.openJoinModal();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('opening with a stale list requests one', () => {
+    const { bloc, refresh } = blocWith({ status: 'ready', count: 12, updatedAt: NOW - CHANNEL_DIRECTORY_STALE_MS - 1 });
+    bloc.openJoinModal();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('opening while a request is already out does not send another', () => {
+    const { bloc, refresh } = blocWith({ status: 'loading', count: 0, updatedAt: null });
+    bloc.openJoinModal();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('a ready but empty list (the server has none) is asked for again on open', () => {
+    const { bloc, refresh } = blocWith({ status: 'ready', count: 0, updatedAt: NOW - 1_000 });
+    bloc.openJoinModal();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshDirectory requests, unless one is already out', () => {
+    const ready = blocWith({ status: 'ready', count: 3, updatedAt: NOW });
+    ready.bloc.refreshDirectory();
+    expect(ready.refresh).toHaveBeenCalledTimes(1);
+    const busy = blocWith({ status: 'loading', count: 3, updatedAt: NOW });
+    busy.bloc.refreshDirectory();
+    expect(busy.refresh).not.toHaveBeenCalled();
+  });
+
+  it('without directory deps, opening still works and fetches nothing', () => {
+    const { bloc } = makeBloc();
+    bloc.openJoinModal();
+    expect(bloc.getState().joinModalOpen).toBe(true);
+  });
+
+  it('directoryNeedsFetch: the 5-minute boundary', () => {
+    const at = (age: number): boolean => directoryNeedsFetch({ status: 'ready', count: 1, updatedAt: NOW - age }, NOW);
+    expect(at(CHANNEL_DIRECTORY_STALE_MS)).toBe(false);
+    expect(at(CHANNEL_DIRECTORY_STALE_MS + 1)).toBe(true);
   });
 });

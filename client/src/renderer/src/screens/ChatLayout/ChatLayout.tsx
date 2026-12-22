@@ -619,6 +619,12 @@ export function ChatLayout({
           onReorderChannels={onReorderChannels}
           onResetChannelOrder={onResetChannelOrder}
           channelDirectory={state.channelDirectory.entries}
+          channelDirectoryStatus={state.channelDirectory.status}
+          channelDirectoryUpdatedAt={state.channelDirectory.updatedAt}
+          // Only while connected: a LIST sent now would just fail.
+          onRefreshChannelDirectory={engineState === 'connected' && typeof chat.requestChannelList === 'function'
+            ? () => chat.requestChannelList()
+            : undefined}
           creation={channelCreation}
           serverDescription={serverDescription}
           openJoinRequest={joinRequest}

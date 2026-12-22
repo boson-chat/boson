@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { ChatService, parseCtcp } from './chat.service';
+import { AUTO_LIST_GRACE_MS, CHANNEL_LIST_TIMEOUT_MS, ChatService, parseCtcp } from './chat.service';
 import type { NotifyEvent } from '../ui/notifier';
 import { SERVICE_CHANNEL } from './services';
 import type { EventListener, IrcEvent, ServerSession } from '../engine';
@@ -1784,5 +1784,139 @@ describe('ChatService — a second device on a shared bouncer connection never r
     b.engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
     expect(b.chat.nickOwnedByServer()).toBe(false);
     expect(b.saved).toEqual([]);
+  });
+});
+
+// The Join browser's channel list. It once stayed empty for a whole session
+// when the single automatic LIST after connecting went missing; these pin
+// how a request, its answer and a lost answer move the status.
+describe('ChatService channel directory', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const dir = [{ name: '#general', userCount: 40, topic: 'chat' }, { name: '#dev', userCount: 3, topic: '' }];
+
+  it('starts idle and empty', () => {
+    const { chat } = makeChat();
+    expect(chat.getState().channelDirectory).toEqual({ status: 'idle', entries: [], updatedAt: null });
+  });
+
+  it('requestChannelList sets loading and sends LIST', () => {
+    const { chat, engine } = makeChat();
+    chat.requestChannelList();
+    expect(chat.getState().channelDirectory.status).toBe('loading');
+    expect(engine.listCalls).toBe(1);
+  });
+
+  it('a channel-directory result sets ready with its entries', () => {
+    vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
+    const { chat, engine } = makeChat();
+    chat.requestChannelList();
+    engine.emitDirectory(dir);
+    const d = chat.getState().channelDirectory;
+    expect(d.status).toBe('ready');
+    expect(d.entries.map((e) => e.name)).toEqual(['#general', '#dev']);
+    expect(d.updatedAt).toBe(Date.parse('2026-12-21T12:00:00Z'));
+  });
+
+  it('an empty result is ready, not loading (the server lists no channels)', () => {
+    const { chat, engine } = makeChat();
+    chat.requestChannelList();
+    engine.emitDirectory([]);
+    expect(chat.getState().channelDirectory.status).toBe('ready');
+    expect(chat.getState().channelDirectory.entries).toEqual([]);
+  });
+
+  it('an automatic (engine-initiated) result lands while idle', () => {
+    const { chat, engine } = makeChat();
+    engine.emitDirectory(dir);
+    expect(chat.getState().channelDirectory.status).toBe('ready');
+    expect(chat.getState().channelDirectory.entries).toHaveLength(2);
+    expect(engine.listCalls).toBe(0);
+  });
+
+  it('no answer within the timeout goes back to idle, so Refresh works again', () => {
+    const { chat, engine } = makeChat();
+    chat.requestChannelList();
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS - 1);
+    expect(chat.getState().channelDirectory.status).toBe('loading');
+    vi.advanceTimersByTime(1);
+    expect(chat.getState().channelDirectory.status).toBe('idle');
+    chat.requestChannelList();
+    expect(chat.getState().channelDirectory.status).toBe('loading');
+    expect(engine.listCalls).toBe(2);
+  });
+
+  it('a timed-out refresh keeps the list it had and goes back to ready', () => {
+    const { chat, engine } = makeChat();
+    engine.emitDirectory(dir);
+    chat.requestChannelList();
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS);
+    const d = chat.getState().channelDirectory;
+    expect(d.status).toBe('ready');
+    expect(d.entries).toHaveLength(2);
+  });
+
+  it('covers the engine retry after a throttled LIST (75s, not 60s)', () => {
+    expect(CHANNEL_LIST_TIMEOUT_MS).toBeGreaterThan(65_000);
+  });
+
+  it('a result clears the timeout, so a later expiry does not touch a newer request', () => {
+    const { chat, engine } = makeChat();
+    chat.requestChannelList();
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS - 1_000);
+    engine.emitDirectory(dir);
+    // A second request starts its own full window.
+    chat.requestChannelList();
+    vi.advanceTimersByTime(2_000);
+    expect(chat.getState().channelDirectory.status).toBe('loading');
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS);
+    expect(chat.getState().channelDirectory.status).toBe('ready');
+  });
+
+  // Opening the Join dialog right after connecting used to send a second
+  // LIST on top of the engine's automatic one; the extra line held the
+  // first typing notice in the send queue until it went stale.
+  it('just after the welcome it waits for the automatic LIST instead of sending one', () => {
+    const { chat, engine } = makeChat();
+    engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    vi.advanceTimersByTime(AUTO_LIST_GRACE_MS - 1_000);
+    chat.requestChannelList();
+    expect(chat.getState().channelDirectory.status).toBe('loading');
+    expect(engine.listCalls).toBe(0);
+    engine.emitDirectory(dir);
+    expect(chat.getState().channelDirectory.status).toBe('ready');
+  });
+
+  it('waiting on the automatic LIST still times out', () => {
+    const { chat, engine } = makeChat();
+    engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    chat.requestChannelList();
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS);
+    expect(chat.getState().channelDirectory.status).toBe('idle');
+    chat.requestChannelList();
+    expect(engine.listCalls).toBe(1);
+  });
+
+  it('sends LIST once the welcome is older than the grace, or a list already came', () => {
+    const { chat, engine } = makeChat();
+    engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    engine.emitDirectory(dir);
+    chat.requestChannelList();
+    expect(engine.listCalls).toBe(1);
+    const second = makeChat();
+    second.engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    vi.advanceTimersByTime(AUTO_LIST_GRACE_MS);
+    second.chat.requestChannelList();
+    expect(second.engine.listCalls).toBe(1);
+  });
+
+  it('detach clears the timeout', () => {
+    const { chat } = makeChat();
+    chat.requestChannelList();
+    chat.detach();
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS);
+    // Left as it was: nothing fired into the detached service.
+    expect(chat.getState().channelDirectory.status).toBe('loading');
   });
 });

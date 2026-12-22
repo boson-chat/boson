@@ -154,6 +154,15 @@ const CHATHISTORY_REQUEST_LIMIT = 50;
 // how long one waits for its batch.
 const HISTORY_QUERY_DEFAULT_LIMIT = 100;
 const HISTORY_QUERY_TIMEOUT_MS = 15_000;
+// How long a requested channel list may stay 'loading'. Ergo refuses LIST
+// for a connection's first 60s and the engine retries 65s after that
+// refusal, so this sits just past the retry.
+export const CHANNEL_LIST_TIMEOUT_MS = 75_000;
+// The engine sends its own LIST 2.5s after every welcome. Asked for the list
+// within this long of the welcome, with none yet, we wait for that one
+// instead of sending a second: a duplicate LIST costs a token from the send
+// budget the join's WHO/MODE and the first typing notice also need.
+export const AUTO_LIST_GRACE_MS = 6_000;
 
 // A CHATHISTORY batch being received: the conversation's own backlog
 // (latest / before), or a search's request (query), which goes back to
@@ -619,6 +628,12 @@ export class ChatService {
   // 'channel-directory' frame; we just store + expose it here.
   private channelDirectory: ChannelDirectory = { status: 'idle', entries: [], updatedAt: null };
   private unsubscribeChannelDirectory: (() => void) | null = null;
+  // Gives up on a requested LIST that never answered (a dropped line, a
+  // throttle that never lifted), so 'loading' can't stick and Refresh
+  // works again.
+  private channelListTimer: ReturnType<typeof setTimeout> | null = null;
+  // When the last RPL_WELCOME arrived (the engine's auto-LIST follows it).
+  private welcomeAt: number | null = null;
 
   // Per-(channel, nick) typing expiry timer handles. Cleared whenever the
   // typing entry is removed (explicit `+typing=done`, the typer's own
@@ -1003,6 +1018,7 @@ export class ChatService {
     // completes (auto-fetched post-welcome, or on user-requested refresh).
     // We just store the result; the engine owns the 322/323 accumulation.
     this.unsubscribeChannelDirectory = this.session.onChannelDirectory((entries) => {
+      this.clearChannelListTimer();
       this.channelDirectory = {
         status: 'ready',
         entries: entries.slice(),
@@ -1143,6 +1159,7 @@ export class ChatService {
     this.unsubscribeCreds = null;
     this.unsubscribeChannelDirectory?.();
     this.unsubscribeChannelDirectory = null;
+    this.clearChannelListTimer();
     // Clear any pending typing-expiry timers so we don't fire emit() into a
     // detached service. The state itself is left intact in case a caller
     // re-attaches (we don't have a use case for that today, but it's cheap).
@@ -1182,7 +1199,28 @@ export class ChatService {
       this.channelDirectory = { ...this.channelDirectory, status: 'loading' };
       this.emit();
     }
-    this.session.list();
+    // Just connected and nothing listed yet: the engine's own LIST is on
+    // its way, so wait for it (under the same timeout) rather than send
+    // another.
+    const autoListDue = this.channelDirectory.updatedAt === null
+      && this.welcomeAt !== null && Date.now() - this.welcomeAt < AUTO_LIST_GRACE_MS;
+    if (!autoListDue) this.session.list();
+    // No answer in time: back to what we had (or nothing) so the user can
+    // ask again, instead of a spinner for the rest of the session.
+    this.clearChannelListTimer();
+    this.channelListTimer = setTimeout(() => {
+      this.channelListTimer = null;
+      if (this.channelDirectory.status !== 'loading') return;
+      this.channelDirectory = {
+        ...this.channelDirectory,
+        status: this.channelDirectory.entries.length > 0 ? 'ready' : 'idle',
+      };
+      this.emit();
+    }, CHANNEL_LIST_TIMEOUT_MS);
+  }
+
+  private clearChannelListTimer(): void {
+    if (this.channelListTimer) { clearTimeout(this.channelListTimer); this.channelListTimer = null; }
   }
 
   setNick(nick: string): void { this.myNick = nick; }
@@ -4320,6 +4358,7 @@ export class ChatService {
         for (const svc of ['NickServ', 'ChanServ', 'HostServ']) this.noteServiceAsk(svc, 'auto');
         this.welcomed = true;
         this.attachedAt = Date.now();
+        this.welcomeAt = Date.now();
         this.adoptServerNick();
         this.startNickReclaim();
         // A new connection: echoes of lines sent on the last one won't come

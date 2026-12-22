@@ -1,10 +1,10 @@
 import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createPortal } from 'preact/compat';
-import type { ChatChannel, ServerInfo } from '../../modules/chat';
+import type { ChannelDirectoryStatus, ChatChannel, ServerInfo } from '../../modules/chat';
 import type { EngineState } from '../../modules/engine';
-import { ArrowLeftRight, MoreHorizontal, Plus, Settings } from 'lucide-preact';
-import { Button, Count, EmptyState, Input, Modal, StatusDot, type DotStatus } from '@boson/shared';
+import { ArrowLeftRight, MoreHorizontal, Plus, RefreshCw, Settings } from 'lucide-preact';
+import { AtomLoader, BarLoader, Button, Count, EmptyState, Input, Modal, StatusDot, type DotStatus } from '@boson/shared';
 import {
   ChannelSidebarBloc,
   type ChannelSidebarState,
@@ -56,6 +56,13 @@ interface ChannelSidebarProps {
   // modal's autocomplete. Optional — when absent or empty the modal still
   // works as a plain text input.
   channelDirectory?: ReadonlyArray<{ name: string; userCount: number; topic: string }>;
+  // Where that list stands ('loading' while a LIST is out) and when it last
+  // arrived. Opening the Join modal asks for it again (via
+  // onRefreshChannelDirectory) when it's empty or old, and the modal's
+  // Refresh asks on demand.
+  channelDirectoryStatus?: ChannelDirectoryStatus;
+  channelDirectoryUpdatedAt?: number | null;
+  onRefreshChannelDirectory?: () => void;
   // Who may create channels here (auth /v1/config channel_creation). When
   // creation is admins-only and the user isn't one, the Join modal says so
   // and offers the network's channels instead.
@@ -108,6 +115,9 @@ export function ChannelSidebar({
   serverId,
   onResetChannelOrder,
   channelDirectory,
+  channelDirectoryStatus = 'idle',
+  channelDirectoryUpdatedAt = null,
+  onRefreshChannelDirectory,
   creation,
   onOpenSettings,
   serverInfo,
@@ -133,6 +143,12 @@ export function ChannelSidebar({
   orderRef.current = channelOrder;
   const defaultOrderRef = useRef(defaultChannelOrder);
   defaultOrderRef.current = defaultChannelOrder;
+  // The bloc reads the channel list's state when the Join modal opens; refs
+  // so it sees the latest props without being rebuilt.
+  const directoryRef = useRef({ status: channelDirectoryStatus, count: channelDirectory?.length ?? 0, updatedAt: channelDirectoryUpdatedAt });
+  directoryRef.current = { status: channelDirectoryStatus, count: channelDirectory?.length ?? 0, updatedAt: channelDirectoryUpdatedAt };
+  const refreshDirectoryRef = useRef(onRefreshChannelDirectory);
+  refreshDirectoryRef.current = onRefreshChannelDirectory;
 
   const narrow = useNarrow();
   const bloc = useMemo(
@@ -142,6 +158,8 @@ export function ChannelSidebar({
         getOrder: () => orderRef.current,
         getDefaultOrder: () => defaultOrderRef.current,
         onJoin: (name) => onJoinRef.current(name),
+        getDirectory: () => directoryRef.current,
+        onRefreshDirectory: () => refreshDirectoryRef.current?.(),
       }),
     [],
   );
@@ -428,6 +446,8 @@ export function ChannelSidebar({
         <JoinChannelBrowser
           draft={joinDraft}
           directory={channelDirectory}
+          directoryStatus={channelDirectoryStatus}
+          onRefresh={onRefreshChannelDirectory ? () => bloc.refreshDirectory() : undefined}
           creation={creation}
           joined={realChannels}
           error={joinError}
@@ -582,6 +602,9 @@ function ChannelRow({ channel, active, prefix, leading, onSelect, action, reorde
 interface JoinChannelBrowserProps {
   draft: string;
   directory?: ReadonlyArray<{ name: string; userCount: number; topic: string }>;
+  directoryStatus?: ChannelDirectoryStatus;
+  // Ask the server for its list again (the Refresh button; absent → disabled).
+  onRefresh?: () => void;
   creation?: ChannelCreation | null;
   // Channels we're in (not suggested again).
   joined?: ReadonlyArray<{ name: string; joined?: boolean }>;
@@ -595,7 +618,7 @@ interface JoinChannelBrowserProps {
 const JOIN_PAGE_SIZE = 50;
 
 function JoinChannelBrowser({
-  draft, directory, creation, joined, error, onDraftChange, onSubmit, onPick, onCancel,
+  draft, directory, directoryStatus = 'idle', onRefresh, creation, joined, error, onDraftChange, onSubmit, onPick, onCancel,
 }: JoinChannelBrowserProps) {
   const restricted = !!creation?.restricted;
   // Admins-only creation: the network's channels, as something to join.
@@ -720,8 +743,14 @@ function JoinChannelBrowser({
     }
   };
 
-  const headerLabel = directory === undefined || directory.length === 0
-    ? 'Channel list not in yet — type a channel name and press Enter.'
+  const loading = directoryStatus === 'loading';
+  // A finished LIST that came back empty: the server has no public
+  // channels, which is different from not having heard back yet.
+  const listedNone = !listKnown && directoryStatus === 'ready';
+  const headerLabel = !listKnown
+    ? loading ? 'Loading channels…'
+      : listedNone ? 'No public channels'
+        : 'Channel list not in yet — type a channel name and press Enter.'
     : needle === ''
       ? `${all.length.toLocaleString()} channels`
       : `${matches.length.toLocaleString()} match${matches.length === 1 ? '' : 'es'} for "${needle}"`;
@@ -771,13 +800,38 @@ function JoinChannelBrowser({
         </button>
       )}
 
-      <div class="channel-join-results-head">{headerLabel}</div>
+      <div class="channel-join-results-bar">
+        <div class="channel-join-results-head">{headerLabel}</div>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="channel-join-refresh"
+          title="Ask the server for its channel list again"
+          loading={loading}
+          disabled={!onRefresh}
+          onClick={onRefresh}
+          icon={<RefreshCw aria-hidden="true" />}
+        >
+          Refresh
+        </Button>
+      </div>
+
+      {/* Refreshing a list we already show: keep it, with a quiet bar. */}
+      {loading && listKnown && <BarLoader class="channel-join-refreshing" label="Refreshing channels" />}
 
       <div class="channel-join-results" ref={listRef} role="listbox">
         {visible.length === 0 ? (
-          <EmptyState class="channel-join-empty">
-            {directory === undefined || directory.length === 0
-              ? 'Waiting for the server to publish its channel list…'
+          <EmptyState
+            class="channel-join-empty"
+            icon={loading && !listKnown ? <AtomLoader size={28} label="Loading channels" /> : undefined}
+          >
+            {!listKnown
+              ? loading ? 'Loading channels…'
+                : listedNone
+                  ? restricted
+                    ? "This server doesn't list any public channels."
+                    : "This server doesn't list any public channels. Type a name to create one."
+                  : 'No channel list yet. Try Refresh, or type a channel name.'
               : restricted
                 ? 'No channels match. Only admins can create new channels here.'
                 : 'No channels match.'}
