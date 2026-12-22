@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { CHANNEL_LIST_TIMEOUT_MS, ChatService, parseCtcp } from './chat.service';
+import { AUTO_LIST_GRACE_MS, CHANNEL_LIST_TIMEOUT_MS, ChatService, parseCtcp } from './chat.service';
 import type { NotifyEvent } from '../ui/notifier';
 import { SERVICE_CHANNEL } from './services';
 import type { EventListener, IrcEvent, ServerSession } from '../engine';
@@ -1872,6 +1872,43 @@ describe('ChatService channel directory', () => {
     expect(chat.getState().channelDirectory.status).toBe('loading');
     vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS);
     expect(chat.getState().channelDirectory.status).toBe('ready');
+  });
+
+  // Opening the Join dialog right after connecting used to send a second
+  // LIST on top of the engine's automatic one; the extra line held the
+  // first typing notice in the send queue until it went stale.
+  it('just after the welcome it waits for the automatic LIST instead of sending one', () => {
+    const { chat, engine } = makeChat();
+    engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    vi.advanceTimersByTime(AUTO_LIST_GRACE_MS - 1_000);
+    chat.requestChannelList();
+    expect(chat.getState().channelDirectory.status).toBe('loading');
+    expect(engine.listCalls).toBe(0);
+    engine.emitDirectory(dir);
+    expect(chat.getState().channelDirectory.status).toBe('ready');
+  });
+
+  it('waiting on the automatic LIST still times out', () => {
+    const { chat, engine } = makeChat();
+    engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    chat.requestChannelList();
+    vi.advanceTimersByTime(CHANNEL_LIST_TIMEOUT_MS);
+    expect(chat.getState().channelDirectory.status).toBe('idle');
+    chat.requestChannelList();
+    expect(engine.listCalls).toBe(1);
+  });
+
+  it('sends LIST once the welcome is older than the grace, or a list already came', () => {
+    const { chat, engine } = makeChat();
+    engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    engine.emitDirectory(dir);
+    chat.requestChannelList();
+    expect(engine.listCalls).toBe(1);
+    const second = makeChat();
+    second.engine.emit(makeEvent({ Kind: '001', From: 'srv', Target: 'me', Message: 'Welcome' }));
+    vi.advanceTimersByTime(AUTO_LIST_GRACE_MS);
+    second.chat.requestChannelList();
+    expect(second.engine.listCalls).toBe(1);
   });
 
   it('detach clears the timeout', () => {
