@@ -1,4 +1,4 @@
-import type { ChatChannel } from '../../modules/chat';
+import type { ChannelDirectoryStatus, ChatChannel } from '../../modules/chat';
 import { SERVICE_CHANNEL } from '../../modules/chat/services';
 import { applyChannelOrder, isCustomOrder } from '../../modules/session/channel-order';
 
@@ -28,6 +28,27 @@ export interface ChannelSidebarState {
 
 export type ChannelSidebarListener = (state: ChannelSidebarState) => void;
 
+// What the join browser needs to know about the server's channel list to
+// decide whether to ask for it again.
+export interface ChannelDirectoryInfo {
+  status: ChannelDirectoryStatus;
+  count: number;
+  updatedAt: number | null;
+}
+
+// A list older than this is asked for again when the join browser opens:
+// channels come and go, and the one automatic LIST after connecting may
+// never have arrived at all.
+export const CHANNEL_DIRECTORY_STALE_MS = 5 * 60_000;
+
+// Whether opening the join browser should fetch the list: nothing yet, or
+// it's old, and no request is already out.
+export function directoryNeedsFetch(dir: ChannelDirectoryInfo, now: number): boolean {
+  if (dir.status === 'loading') return false;
+  if (dir.count === 0 || dir.updatedAt === null) return true;
+  return now - dir.updatedAt > CHANNEL_DIRECTORY_STALE_MS;
+}
+
 export interface ChannelSidebarBlocDeps {
   // Reads always-current props via closure (the view passes a ref-backed
   // getter). The bloc never stores the channels list directly because props
@@ -41,6 +62,13 @@ export interface ChannelSidebarBlocDeps {
   // saved order). Channels it doesn't name keep the order they arrived in.
   getDefaultOrder?: () => readonly string[] | undefined;
   onJoin: (channelName: string) => void;
+  // The server's channel list as it stands, and a way to ask for it again.
+  // Without them the join browser never fetches (it still takes a typed
+  // name).
+  getDirectory?: () => ChannelDirectoryInfo;
+  onRefreshDirectory?: () => void;
+  // Clock for the staleness check (tests pin it).
+  now?: () => number;
 }
 
 /**
@@ -133,6 +161,18 @@ export class ChannelSidebarBloc {
     this.joinError = null;
     this.joinModalOpen = true;
     this.emit();
+    // The list is fetched once after connecting; if that one went missing
+    // (a dropped line, a bouncer reattach, a throttled LIST) or it's old,
+    // ask again now that someone wants to see it.
+    const dir = this.deps.getDirectory?.();
+    if (dir && directoryNeedsFetch(dir, (this.deps.now ?? Date.now)())) this.deps.onRefreshDirectory?.();
+  }
+
+  // The join browser's Refresh: ask for the list again, unless a request is
+  // already out.
+  refreshDirectory(): void {
+    if (this.deps.getDirectory?.().status === 'loading') return;
+    this.deps.onRefreshDirectory?.();
   }
 
   closeJoinModal(): void {

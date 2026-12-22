@@ -174,7 +174,7 @@ describe('ChannelSidebar join modal — admins-only channel creation', () => {
     await open();
     expect(screen.queryByTestId('channel-create-restricted')).toBeNull();
     expect(screen.queryByRole('group', { name: 'Network channels' })).toBeNull();
-    expect(screen.getByText('Waiting for the server', { exact: false })).toBeTruthy();
+    expect(screen.getByText('No channel list yet', { exact: false })).toBeTruthy();
   });
 
   it('join or create: nothing preselected, a Create row for a new name, Enter acts on what was typed', async () => {
@@ -259,5 +259,94 @@ describe('ChannelSidebar openJoinRequest', () => {
   it('a list mounted without a pending request leaves the browser closed', () => {
     render(<ChannelSidebar {...baseProps} openJoinRequest={false} />);
     expect(screen.queryByRole('dialog', { name: /join (or create )?a channel/i })).toBeNull();
+  });
+});
+
+// The join browser's channel list: fetched on open when missing or old,
+// a Refresh button, and honest loading / empty states. It once stayed on
+// "Waiting for the server…" all session when the one automatic LIST after
+// connecting was lost.
+describe('ChannelSidebar join browser channel list', () => {
+  const dir = [{ name: '#general', userCount: 40, topic: 'chat' }, { name: '#dev', userCount: 3, topic: '' }];
+  const openBrowser = async () => {
+    const { fireEvent } = await import('@testing-library/preact');
+    fireEvent.click(screen.getByRole('button', { name: 'Add channel' }));
+    return fireEvent;
+  };
+
+  it('opening with no list requests one', async () => {
+    const refresh = vi.fn();
+    render(<ChannelSidebar {...baseProps} channelDirectoryStatus="idle" onRefreshChannelDirectory={refresh} />);
+    await openBrowser();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('opening with a fresh list does not', async () => {
+    const refresh = vi.fn();
+    render(<ChannelSidebar {...baseProps} channelDirectory={dir} channelDirectoryStatus="ready"
+      channelDirectoryUpdatedAt={Date.now() - 30_000} onRefreshChannelDirectory={refresh} />);
+    await openBrowser();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(screen.getByText('#general')).toBeTruthy();
+  });
+
+  it('opening with a stale list requests one', async () => {
+    const refresh = vi.fn();
+    render(<ChannelSidebar {...baseProps} channelDirectory={dir} channelDirectoryStatus="ready"
+      channelDirectoryUpdatedAt={Date.now() - 6 * 60_000} onRefreshChannelDirectory={refresh} />);
+    await openBrowser();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('the welcome\'s "Browse all channels" (openJoinRequest) fetches too', () => {
+    const refresh = vi.fn();
+    render(<ChannelSidebar {...baseProps} openJoinRequest onJoinRequestHandled={() => {}} onRefreshChannelDirectory={refresh} />);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('the Refresh button requests the list again', async () => {
+    const refresh = vi.fn();
+    render(<ChannelSidebar {...baseProps} channelDirectory={dir} channelDirectoryStatus="ready"
+      channelDirectoryUpdatedAt={Date.now()} onRefreshChannelDirectory={refresh} />);
+    const fireEvent = await openBrowser();
+    const button = screen.getByRole('button', { name: 'Refresh' });
+    expect(button).toHaveProperty('disabled', false);
+    fireEvent.click(button);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('while loading with no list: says so, and Refresh is disabled', async () => {
+    const refresh = vi.fn();
+    render(<ChannelSidebar {...baseProps} channelDirectoryStatus="loading" onRefreshChannelDirectory={refresh} />);
+    await openBrowser();
+    // Header and empty state.
+    expect(screen.getAllByText('Loading channels…')).toHaveLength(2);
+    expect(screen.queryByText(/Waiting for the server/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveProperty('disabled', true);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshing a list it already has keeps showing it, with a quiet bar', async () => {
+    render(<ChannelSidebar {...baseProps} channelDirectory={dir} channelDirectoryStatus="loading"
+      channelDirectoryUpdatedAt={Date.now()} onRefreshChannelDirectory={vi.fn()} />);
+    await openBrowser();
+    expect(screen.getByText('#general')).toBeTruthy();
+    expect(screen.getByRole('progressbar', { name: 'Refreshing channels' })).toBeTruthy();
+    expect(screen.queryByText('Loading channels…')).toBeNull();
+  });
+
+  it('a finished LIST with no channels says the server lists none', async () => {
+    render(<ChannelSidebar {...baseProps} channelDirectory={[]} channelDirectoryStatus="ready"
+      channelDirectoryUpdatedAt={Date.now()} onRefreshChannelDirectory={vi.fn()} />);
+    await openBrowser();
+    expect(screen.getByText('No public channels')).toBeTruthy();
+    expect(screen.getByText(/doesn't list any public channels/)).toBeTruthy();
+    expect(screen.queryByText(/Waiting for the server|Loading channels/)).toBeNull();
+  });
+
+  it('without a refresh handler (offline) the Refresh button is disabled', async () => {
+    render(<ChannelSidebar {...baseProps} />);
+    await openBrowser();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveProperty('disabled', true);
   });
 });

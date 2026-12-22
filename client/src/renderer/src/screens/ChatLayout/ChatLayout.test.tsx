@@ -187,3 +187,38 @@ describe('ChatLayout', () => {
     expect(screen.queryByRole('button', { name: 'Server details' })).not.toBeInTheDocument();
   });
 });
+
+// The Join browser asks the server for its channel list when it opens with
+// none: ChatLayout hands the sidebar the list's status and a way to ask.
+describe('ChatLayout channel list for the Join browser', () => {
+  it('opening the browser with no list asks the chat service for one', () => {
+    const requestChannelList = vi.fn();
+    render(
+      <ChatLayout chat={buildFakeChat(populatedState, { requestChannelList })} serverName="Boson HQ"
+        myNick="me" engineState="connected" onBrowseServers={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add channel' }));
+    expect(requestChannelList).toHaveBeenCalledTimes(1);
+  });
+
+  it('while disconnected it does not (a LIST would only fail), and Refresh is off', () => {
+    const requestChannelList = vi.fn();
+    render(
+      <ChatLayout chat={buildFakeChat(populatedState, { requestChannelList })} serverName="Boson HQ"
+        myNick="me" engineState="disconnected" onBrowseServers={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add channel' }));
+    expect(requestChannelList).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveProperty('disabled', true);
+  });
+
+  it('shows "Loading channels…" while the service is fetching', () => {
+    const loading: ChatState = { ...populatedState, channelDirectory: { status: 'loading', entries: [], updatedAt: null } };
+    render(
+      <ChatLayout chat={buildFakeChat(loading, { requestChannelList: vi.fn() })} serverName="Boson HQ"
+        myNick="me" engineState="connected" onBrowseServers={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add channel' }));
+    expect(screen.getAllByText('Loading channels…').length).toBeGreaterThan(0);
+  });
+});
