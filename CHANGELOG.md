@@ -1,3 +1,9 @@
+## [0.111.0](https://github.com/boson-chat/boson/compare/v0.110.4...v0.111.0) (2026-12-26)
+
+### Features
+
+* **client:** send SSO accounts to their identity provider to reset a password ([#191](https://github.com/boson-chat/boson/issues/191)) ([bffb34a](https://github.com/boson-chat/boson/commit/bffb34a113f5b80c644802f1025d6d3933d21c5a))
+
 ## [0.110.4](https://github.com/boson-chat/boson/compare/v0.110.3...v0.110.4) (2026-12-22)
 
 ### Bug Fixes
