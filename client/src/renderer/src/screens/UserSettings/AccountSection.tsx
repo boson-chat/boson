@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Badge, Button, ListRow } from '@boson/shared';
 import { LeaveGuestConfirm } from '../../components/LeaveGuestConfirm';
 import type { DirectoryService } from '../../modules/directory';
 import type { IdentityService } from '../../modules/identity';
-import { describeAuthError, type AuthService, type LinkedIdentities } from '../../modules/auth';
+import {
+  AuthError, SSO_CANCELLED, describeAuthError, identityPasswordResets, listNames, ssoBridge, startPasswordReset,
+  type AuthService, type LinkedIdentities, type PasswordReset, type SSOBridge, type SSOProvider,
+} from '../../modules/auth';
 import { RecoveryCodeReveal } from '../../components/RecoveryCodeReveal';
 import { SectionFrame, SettingRow, SettingsGroup } from './SettingsFrame';
 import { useHomeNetwork } from '../../modules/netauth/home-network';
@@ -13,7 +16,7 @@ import { MoveAccountSettings } from './MoveAccount';
 // Settings → Account & security: how you sign in (email, recovery code,
 // linked "Sign in with …" identities) and signing out of this device. As a
 // guest, the way to a boson.chat account instead.
-export function AccountSection({ mode, authedEmail, onSignOut, onClose, directory, identity, auth, open }: {
+export function AccountSection({ mode, authedEmail, onSignOut, onClose, directory, identity, auth, open, ssoBridge: bridge }: {
   mode: 'guest' | 'account';
   authedEmail: string | null;
   onSignOut: () => void;
@@ -22,6 +25,8 @@ export function AccountSection({ mode, authedEmail, onSignOut, onClose, director
   identity: IdentityService;
   auth: AuthService;
   open: boolean;
+  // The provider sign-in bridge (default window.bosonSSO).
+  ssoBridge?: SSOBridge | null;
 }) {
   if (mode === 'guest') return <GuestAccountSection onClose={onClose} />;
   // A federated account (alice@boson.chat): its home server signs it in.
@@ -54,7 +59,7 @@ export function AccountSection({ mode, authedEmail, onSignOut, onClose, director
         )}
         <RecoveryCodeSettings directory={directory} identity={identity} open={open} federated={!!fed || !!sso} sso={!!sso} />
       </SettingsGroup>
-      <LinkedSignIns auth={auth} open={open} />
+      <LinkedSignIns auth={auth} open={open} sso={bridge === undefined ? ssoBridge() : bridge} />
       {/* Moves need an account of this server's own (not a federated one). */}
       {!fed && <MoveAccountSettings auth={auth} directory={directory} open={open} />}
       <SettingsGroup title="This device">
@@ -93,8 +98,11 @@ function GuestAccountSection({ onClose }: { onClose: () => void }) {
 // Hidden while there are none (and when the auth service can't list them).
 // Unlinking the last way in (no password, no other link) is refused (409
 // last_login_method); that row's button is disabled up front.
-function LinkedSignIns({ auth, open }: { auth: AuthService; open: boolean }) {
+// An account without a password of its own: "Your password is managed by
+// <provider>", with a way to change it there, above the list.
+function LinkedSignIns({ auth, open, sso }: { auth: AuthService; open: boolean; sso: SSOBridge | null }) {
   const [data, setData] = useState<LinkedIdentities | null>(null);
+  const [providers, setProviders] = useState<SSOProvider[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,7 +115,17 @@ function LinkedSignIns({ auth, open }: { auth: AuthService; open: boolean }) {
     return () => { cancelled = true; };
   }, [open, auth]);
 
+  // The network's providers: whether a reset URL is the provider's own
+  // page or its sign-in with the reset screen (password-reset.ts).
+  useEffect(() => {
+    if (!open || typeof auth.config !== 'function') return;
+    let cancelled = false;
+    auth.config().then((c) => { if (!cancelled) setProviders(c.sso_providers); }, () => {});
+    return () => { cancelled = true; };
+  }, [open, auth]);
+
   if (!data || data.identities.length === 0) return null;
+  const resets = identityPasswordResets(data, providers, sso);
   const only = !data.has_password && data.identities.length === 1;
 
   const unlink = async (id: string): Promise<void> => {
@@ -124,37 +142,98 @@ function LinkedSignIns({ auth, open }: { auth: AuthService; open: boolean }) {
   };
 
   return (
-    <SettingsGroup
-      title="Linked sign-ins"
-      description={data.has_password ? 'You can also sign in with your password.' : 'This account has no password: these are the ways in.'}
-      class="user-settings-identities"
-    >
-      <ul class="settings-rows" aria-label="Linked sign-ins">
-        {data.identities.map((i) => (
-          <ListRow
-            key={i.id}
-            as="li"
-            title={i.provider_display_name || i.provider_slug}
-            subtitle={<>
-              {i.email ?? i.subject}
-              {i.last_login_at ? `, last used ${new Date(i.last_login_at).toLocaleDateString()}` : ''}
-            </>}
-            trailing={
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busy !== null || only}
-                loading={busy === i.id}
-                title={only ? "It's the only way to sign in to this account" : undefined}
-                onClick={() => { void unlink(i.id); }}
-              >
-                Unlink
-              </Button>
-            }
-          />
+    <>
+      {resets.length > 0 && <ProviderPassword auth={auth} sso={sso} resets={resets} />}
+      <SettingsGroup
+        title="Linked sign-ins"
+        description={data.has_password ? 'You can also sign in with your password.' : 'This account has no password: these are the ways in.'}
+        class="user-settings-identities"
+      >
+        <ul class="settings-rows" aria-label="Linked sign-ins">
+          {data.identities.map((i) => (
+            <ListRow
+              key={i.id}
+              as="li"
+              title={i.provider_display_name || i.provider_slug}
+              subtitle={<>
+                {i.email ?? i.subject}
+                {i.last_login_at ? `, last used ${new Date(i.last_login_at).toLocaleDateString()}` : ''}
+              </>}
+              trailing={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy !== null || only}
+                  loading={busy === i.id}
+                  title={only ? "It's the only way to sign in to this account" : undefined}
+                  onClick={() => { void unlink(i.id); }}
+                >
+                  Unlink
+                </Button>
+              }
+            />
+          ))}
+        </ul>
+        {error && <div class="user-settings-error" role="alert">{error}</div>}
+      </SettingsGroup>
+    </>
+  );
+}
+
+// "Your password is managed by <provider>": "Change it at <provider>" opens
+// its reset page in the browser, or runs its sign-in with the reset screen
+// first, which signs this account in again when it's done.
+function ProviderPassword({ auth, sso, resets }: { auth: AuthService; sso: SSOBridge | null; resets: PasswordReset[] }) {
+  const [pending, setPending] = useState<PasswordReset | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const flow = useRef<{ cancel(): void } | null>(null);
+  useEffect(() => () => flow.current?.cancel(), []);
+
+  const change = (r: PasswordReset): void => {
+    setError(null);
+    setNotice(null);
+    const f = startPasswordReset(r, { auth, bridge: sso });
+    if (!f) {
+      setNotice(`Change your password on ${r.name}'s page in your browser.`);
+      return;
+    }
+    flow.current = f;
+    setPending(r);
+    f.done.then(() => {
+      if (flow.current !== f) return;
+      flow.current = null;
+      setPending(null);
+      setNotice(`Done: you're signed in again with ${r.name}.`);
+    }, (err) => {
+      if (flow.current !== f) return;
+      flow.current = null;
+      setPending(null);
+      if (!(err instanceof AuthError && err.code === SSO_CANCELLED)) setError(describeAuthError(err));
+    });
+  };
+
+  return (
+    <SettingsGroup class="user-settings-provider-password">
+      <SettingRow
+        title="Password"
+        description={`Your password is managed by ${listNames(resets.map((r) => r.name))}.`}
+      >
+        {pending ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => { flow.current?.cancel(); }}>Cancel</Button>
+        ) : resets.map((r) => (
+          <Button key={r.slug} type="button" variant="secondary" size="sm" onClick={() => change(r)}>
+            Change it at {r.name}
+          </Button>
         ))}
-      </ul>
+      </SettingRow>
+      {pending && (
+        <p class="user-settings-hint" role="status">
+          Change your password at {pending.name} in your browser, then sign in there to come back.
+        </p>
+      )}
+      {notice && <p class="user-settings-hint" role="status">{notice}</p>}
       {error && <div class="user-settings-error" role="alert">{error}</div>}
     </SettingsGroup>
   );

@@ -310,6 +310,73 @@ describe('UserSettings — Account recovery code', () => {
   });
 });
 
+describe('UserSettings — a password managed by the identity provider', () => {
+  const START = 'https://auth.example.com/v1/sso/dex/start';
+  const dex = { slug: 'dex', kind: 'oidc', display_name: 'Dex', start_url: START, password_reset_url: `${START}?reset=1` };
+  const corp = { slug: 'corp', kind: 'saml', display_name: 'Example Corp', start_url: 'https://auth.example.com/v1/sso/corp/start', password_reset_url: 'https://id.example/reset' };
+  const ident = (slug: string, name: string, reset?: string) => ({
+    id: `uid_${slug}`, provider_id: `idp_${slug}`, provider_slug: slug, provider_kind: 'oidc', provider_display_name: name,
+    subject: 's', email: 'ada@example.com', created_at: '2026-01-01', last_login_at: null, ...(reset ? { password_reset_url: reset } : {}),
+  });
+  const g = globalThis as { bosonSSO?: unknown };
+  afterEach(() => { delete g.bosonSSO; vi.restoreAllMocks(); });
+
+  function authWith(identities: unknown[], hasPassword: boolean, extra: Partial<AuthService> = {}) {
+    return stubAuth({
+      getState: vi.fn(() => ({ session: null, loading: false, error: null })),
+      identities: vi.fn(async () => ({ identities, has_password: hasPassword })),
+      config: vi.fn(async () => ({ sso_providers: [dex, corp] })),
+      unlinkIdentity: vi.fn(async () => {}),
+      ...extra,
+    } as Partial<AuthService>);
+  }
+
+  it("says who manages the password, and opens the provider's own page", async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    renderSettings({ auth: authWith([ident('corp', 'Example Corp', 'https://id.example/reset')], false) });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Account/ }));
+    expect(await screen.findByText('Your password is managed by Example Corp.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Change it at Example Corp' }));
+    expect(open).toHaveBeenCalledWith('https://id.example/reset', '_blank', 'noopener,noreferrer');
+    expect(await screen.findByText(/Change your password on Example Corp's page in your browser/)).toBeInTheDocument();
+  });
+
+  it("runs the provider's sign-in with reset=1 and says when it's done", async () => {
+    const opened: string[] = [];
+    g.bosonSSO = {
+      begin: async () => ({ id: 'f', redirectUri: 'http://127.0.0.1:1/callback?s=1' }),
+      wait: async () => ({ code: 'bsc_1' }),
+      cancel: async () => {},
+      open: async (u: string) => { opened.push(u); },
+    };
+    const exchangeSSOCode = vi.fn(async () => ({ user: { id: 'usr_1' } }));
+    renderSettings({ auth: authWith([ident('dex', 'Dex', `${START}?reset=1`)], false, { exchangeSSOCode } as never) });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Account/ }));
+    await user.click(await screen.findByRole('button', { name: 'Change it at Dex' }));
+    expect(await screen.findByText(/signed in again with Dex/)).toBeInTheDocument();
+    const u = new URL(opened[0]!);
+    expect(u.origin + u.pathname).toBe(START);
+    expect(u.searchParams.get('reset')).toBe('1');
+    expect(exchangeSSOCode).toHaveBeenCalledWith('bsc_1', expect.any(String), 'Dex');
+  });
+
+  it("shows nothing of the kind for an account with its own password, or a provider that doesn't say", async () => {
+    const { unmount } = renderSettings({ auth: authWith([ident('corp', 'Example Corp', 'https://id.example/reset')], true) });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Account/ }));
+    expect(await screen.findByText('You can also sign in with your password.')).toBeInTheDocument();
+    expect(screen.queryByText(/Your password is managed by/)).toBeNull();
+    unmount();
+
+    renderSettings({ auth: authWith([ident('plain', 'Plain')], false) });
+    await user.click(screen.getByRole('tab', { name: /Account/ }));
+    expect(await screen.findByText('This account has no password: these are the ways in.')).toBeInTheDocument();
+    expect(screen.queryByText(/Your password is managed by/)).toBeNull();
+  });
+});
+
 describe('UserSettings — Bouncer panel', () => {
   async function freshStore() {
     const s = new SecureBouncerStore(new InMemorySecureStorage(), { probeIntervalMs: 1, probeTimeoutMs: 5 });

@@ -1,6 +1,7 @@
 import {
-  AuthError, SSO_CANCELLED, describeAuthError, signInWithProvider, ssoBridge, validateUsername,
-  type AuthService, type SSOBridge, type SSOProvider,
+  AuthError, SSO_CANCELLED, describeAuthError, openExternally, providerAccountHint, providerPasswordResets,
+  signInWithProvider, ssoBridge, validateUsername,
+  type AuthService, type PasswordReset, type SSOBridge, type SSOProvider,
 } from '../../modules/auth';
 import type { DirectoryService } from '../../modules/directory';
 import type { IdentityService } from '../../modules/identity';
@@ -51,6 +52,14 @@ export interface LoginState {
   ssoProviders: SSOProvider[];
   // The provider whose browser sign-in is under way.
   ssoPending: string | null;
+  // That sign-in is a password reset at the provider (it ends signed in).
+  ssoResetting: boolean;
+  // "Forgot password?": the providers whose users reset their password
+  // there (an external page anywhere; the provider flow where it runs).
+  passwordResets: PasswordReset[];
+  // Under a refused password sign-in, while the network has providers:
+  // "Have a <provider> account? Use its button."
+  ssoHint: string | null;
   // Signed in through a provider, but the identity key needs a passphrase:
   // 'unlock' (the account has a key: the password it was made with) or
   // 'create' (a new account: pick one). A keychain copy skips this.
@@ -69,6 +78,8 @@ export interface LoginBlocDeps {
   identity: IdentityService;
   // The desktop app's loopback listener; default window.bosonSSO.
   sso?: SSOBridge | null;
+  // Opens a page outside the app (a provider's reset page).
+  openExternal?: (url: string) => void;
 }
 
 // Substring used to detect a stored ciphertext that can't possibly be a valid
@@ -122,11 +133,15 @@ export class LoginBloc {
     notice: null,
     ssoProviders: [],
     ssoPending: null,
+    ssoResetting: false,
+    passwordResets: [],
+    ssoHint: null,
     identityPrompt: null,
     fieldErrors: {},
   };
 
   private readonly sso: SSOBridge | null;
+  private readonly openExternal: (url: string) => void;
   private ssoFlow: { cancel(): void } | null = null;
 
   constructor(deps: LoginBlocDeps) {
@@ -134,20 +149,26 @@ export class LoginBloc {
     this.directory = deps.directory;
     this.identity = deps.identity;
     this.sso = deps.sso === undefined ? ssoBridge() : deps.sso;
+    this.openExternal = deps.openExternal ?? openExternally;
     if (nextMode) {
       this.state = { ...this.state, mode: nextMode };
       nextMode = null;
     }
   }
 
-  // Fetches the identity providers for the "Sign in with …" buttons. Only
-  // in the desktop app (it receives the browser's redirect); a failure just
-  // leaves the buttons off.
+  // Fetches the identity providers for the "Sign in with …" buttons (only
+  // where the app can receive the browser's redirect: the desktop app and
+  // the web) and the "Forgot password?" links to their reset pages. A
+  // failure just leaves them off.
   async loadProviders(): Promise<void> {
-    if (!this.sso || typeof this.auth.config !== 'function') return;
+    if (typeof this.auth.config !== 'function') return;
     try {
       const cfg = await this.auth.config();
-      this.setState({ ...this.state, ssoProviders: cfg.sso_providers });
+      this.setState({
+        ...this.state,
+        ssoProviders: this.sso ? cfg.sso_providers : [],
+        passwordResets: providerPasswordResets(cfg.sso_providers, this.sso),
+      });
     } catch (err) {
       console.warn('[login] could not load sign-in providers', err);
     }
@@ -161,8 +182,38 @@ export class LoginBloc {
   // federated sign-in.
   async signInWith(slug: string): Promise<void> {
     const provider = this.state.ssoProviders.find((p) => p.slug === slug);
-    if (!provider || !this.sso || this.state.busy) return;
-    this.setState({ ...this.state, error: null, notice: null, unrecoverable: null, recoverable: null, busy: true, ssoPending: slug });
+    if (!provider) return;
+    await this.runProviderFlow(provider, slug, false);
+  }
+
+  // "Signed in with <provider>? Reset your password at <provider>": its own
+  // reset page opens in the browser (then the user signs in as usual), or
+  // the provider sign-in runs with its reset screen first and ends signed
+  // in, like "Continue with …".
+  async resetPasswordAt(slug: string): Promise<void> {
+    const reset = this.state.passwordResets.find((r) => r.slug === slug);
+    if (!reset || this.state.busy) return;
+    if (reset.kind === 'external') {
+      this.openExternal(reset.url);
+      const back = this.state.ssoProviders.some((p) => p.slug === slug)
+        ? `then come back and use “Continue with ${reset.name}”.`
+        : 'then come back and sign in.';
+      this.setState({
+        ...this.state, forgotOpen: false, error: null, ssoHint: null,
+        notice: `Reset your password on ${reset.name}'s page in your browser, ${back}`,
+      });
+      return;
+    }
+    this.setState({ ...this.state, forgotOpen: false });
+    await this.runProviderFlow(reset.provider, slug, true);
+  }
+
+  private async runProviderFlow(provider: SSOProvider, slug: string, resetting: boolean): Promise<void> {
+    if (!this.sso || this.state.busy) return;
+    this.setState({
+      ...this.state, error: null, notice: null, ssoHint: null, unrecoverable: null, recoverable: null,
+      busy: true, ssoPending: slug, ssoResetting: resetting,
+    });
     const flow = signInWithProvider(this.auth, this.sso, provider);
     this.ssoFlow = flow;
     let userId: string;
@@ -172,12 +223,12 @@ export class LoginBloc {
       if (this.ssoFlow !== flow) return;
       this.ssoFlow = null;
       const cancelled = err instanceof AuthError && err.code === SSO_CANCELLED;
-      this.setState({ ...this.state, busy: false, ssoPending: null, error: cancelled ? null : describeAuthError(err) });
+      this.setState({ ...this.state, busy: false, ssoPending: null, ssoResetting: false, error: cancelled ? null : describeAuthError(err) });
       return;
     }
     this.ssoFlow = null;
     await this.identity.restoreFromStorage(userId).catch(() => false);
-    this.setState({ ...this.state, busy: false, ssoPending: null });
+    this.setState({ ...this.state, busy: false, ssoPending: null, ssoResetting: false });
   }
 
   // Already signed in without the key (an account of this server's own that
@@ -241,7 +292,7 @@ export class LoginBloc {
     const flow = this.ssoFlow;
     this.ssoFlow = null;
     flow?.cancel();
-    this.setState({ ...this.state, busy: false, ssoPending: null });
+    this.setState({ ...this.state, busy: false, ssoPending: null, ssoResetting: false });
   }
 
   // The passphrase step after a provider sign-in.
@@ -284,7 +335,7 @@ export class LoginBloc {
     if (this.state.mode === mode && this.state.error === null) return;
     // Switching tabs clears any error from the other mode so the user isn't
     // greeted by a stale "wrong password" message after flipping to Signup.
-    this.setState({ ...this.state, mode, error: null, notice: null, fieldErrors: {} });
+    this.setState({ ...this.state, mode, error: null, notice: null, ssoHint: null, fieldErrors: {} });
   }
 
   setLogin(login: string): void {
@@ -354,7 +405,7 @@ export class LoginBloc {
 
   async signIn(): Promise<void> {
     const { login, password } = this.state;
-    this.setState({ ...this.state, error: null, notice: null, unrecoverable: null, recoverable: null, busy: true });
+    this.setState({ ...this.state, error: null, notice: null, ssoHint: null, unrecoverable: null, recoverable: null, busy: true });
     try {
       try {
         await this.auth.signIn(login, password);
@@ -369,9 +420,13 @@ export class LoginBloc {
       if (!(await this.unlockIdentity(password))) return;
       this.setState({ ...this.state, busy: false, awaitingConfirmation: null });
     } catch (err) {
+      // No such account, or the wrong password: maybe the provider's
+      // username and password, typed here instead of its button.
+      const refused = err instanceof AuthError && err.code === 'invalid_credentials';
       this.setState({
         ...this.state,
         error: describeAuthError(err),
+        ssoHint: refused ? providerAccountHint(this.state.ssoProviders, 'Continue with') : null,
         busy: false,
       });
     }
@@ -535,7 +590,7 @@ export class LoginBloc {
   openForgot(): void {
     const { login } = this.state;
     const email = this.state.email || (login.includes('@') ? login.trim() : '');
-    this.setState({ ...this.state, forgotOpen: true, email, error: null, notice: null });
+    this.setState({ ...this.state, forgotOpen: true, email, error: null, notice: null, ssoHint: null });
   }
 
   closeForgot(): void {

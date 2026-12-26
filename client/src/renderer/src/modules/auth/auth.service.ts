@@ -79,6 +79,10 @@ export interface SSOProvider {
   kind: 'oidc' | 'saml' | string;
   display_name: string;
   start_url: string;
+  // Where its users reset their password (absolute; absent: nowhere the
+  // auth service knows of): the provider's own page, or start_url?reset=1
+  // (password-reset.ts).
+  password_reset_url?: string;
 }
 
 // GET /v1/config: the network's public settings.
@@ -164,6 +168,8 @@ export interface LinkedIdentity {
   email: string | null;
   created_at: string;
   last_login_at: string | null;
+  // Where to change the provider's password, as SSOProvider's.
+  password_reset_url?: string;
 }
 
 export interface LinkedIdentities {

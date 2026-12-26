@@ -48,6 +48,12 @@
 .login-error-action {
   margin-top: var(--space-3);
 }
+/* "Have a <provider> account? Use its button": under a refused sign-in. */
+.login-error-hint {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--fg-2);
+}
 
 /* Guest mode entry — appears below the auth Card. Initially a small link;
    on click it reveals a one-field nick form to enter the app without an
@@ -187,6 +193,16 @@ button.login-forgot {
 }
 @keyframes login-sso-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .login-sso-spinner { animation: none; } }
+/* "Signed in with <provider>? Reset your password at <provider>". */
+.login-sso-reset-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.login-sso-reset-text {
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
 
 /* boson.chat takes no guests: said under "Continue without an account". */
 .login-guest-note {

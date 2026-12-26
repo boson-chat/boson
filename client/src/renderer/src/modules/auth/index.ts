@@ -6,3 +6,7 @@ export { AuthProvider, useAuthService, useAuthState, useOptionalAuthService } fr
 export { validateHandle, validateUsername } from './username';
 export { signInWithProvider, ssoBridge, pkcePair, ssoStartUrl, describeSSOError, SSO_CANCELLED, type SSOBridge } from './sso';
 export { signupMode, closedSignupLine, type SignupMode } from './registration';
+export {
+  passwordResetFor, providerPasswordResets, identityPasswordResets, startPasswordReset, openExternally, providerAccountHint, listNames,
+  type PasswordReset,
+} from './password-reset';
