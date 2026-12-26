@@ -43,7 +43,8 @@ export function LoginScreen({ directory, identity, accounts = getNetworkAccounts
 
   const {
     mode, login, username, email, password, confirmPassword, error, unrecoverable, recoverable, busy,
-    awaitingConfirmation, forgotOpen, notice, ssoProviders, ssoPending, identityPrompt, fieldErrors,
+    awaitingConfirmation, forgotOpen, notice, ssoProviders, ssoPending, ssoResetting, passwordResets, ssoHint,
+    identityPrompt, fieldErrors,
   } = state;
   const { session, signedOutReason } = useAuthState();
   useEffect(() => { void bloc.loadProviders(); }, [bloc]);
@@ -346,6 +347,25 @@ export function LoginScreen({ directory, identity, accounts = getNetworkAccounts
                   Back to sign in
                 </Button>
               </div>
+              {passwordResets.length > 0 && (
+                <div class="login-sso login-sso-reset" aria-label="Reset your password at your sign-in provider">
+                  <div class="login-sso-divider" aria-hidden="true"><span>or</span></div>
+                  {passwordResets.map((r) => (
+                    <div key={r.slug} class="login-sso-reset-row">
+                      <span class="login-sso-reset-text">Signed in with {r.name}?</span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        fullWidth
+                        disabled={busy}
+                        onClick={() => { void bloc.resetPasswordAt(r.slug); }}
+                      >
+                        Reset your password at {r.name}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </form>
           </Card>
         </div>
@@ -637,6 +657,7 @@ export function LoginScreen({ directory, identity, accounts = getNetworkAccounts
             {error && (
               <div class="login-error" role="alert">
                 {error}
+                {ssoHint && <span class="login-error-hint">{ssoHint}</span>}
                 {unrecoverable && (
                   <div class="login-error-action">
                     <Button
@@ -705,7 +726,9 @@ export function LoginScreen({ directory, identity, accounts = getNetworkAccounts
                   <div class="login-sso-waiting" role="status">
                     <span class="login-sso-spinner" aria-hidden="true" />
                     <span>
-                      Finish signing in with {ssoProviders.find((p) => p.slug === ssoPending)?.display_name ?? ssoPending} in your browser.
+                      {ssoResetting
+                        ? `Reset your password at ${passwordResets.find((r) => r.slug === ssoPending)?.name ?? ssoPending} in your browser, then sign in there to come back.`
+                        : `Finish signing in with ${ssoProviders.find((p) => p.slug === ssoPending)?.display_name ?? ssoPending} in your browser.`}
                     </span>
                     <Button type="button" variant="ghost" size="sm" onClick={() => bloc.cancelSignInWith()}>Cancel</Button>
                   </div>

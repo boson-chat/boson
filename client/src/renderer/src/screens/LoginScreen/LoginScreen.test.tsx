@@ -1,8 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { LoginScreen } from './LoginScreen';
-import { AuthProvider } from '../../modules/auth';
+import { AuthError, AuthProvider } from '../../modules/auth';
 import type { AuthService } from '../../modules/auth';
 import type { DirectoryService } from '../../modules/directory';
 import type { IdentityService } from '../../modules/identity';
@@ -313,5 +313,65 @@ describe('LoginScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Send reset link' }));
     await waitFor(() => expect(requestPasswordReset).toHaveBeenCalledWith('alice@test.dev'));
     expect(await screen.findByText(/a reset link is on its way/)).toBeInTheDocument();
+  });
+});
+
+describe('LoginScreen — SSO accounts', () => {
+  const dex = {
+    slug: 'dex', kind: 'oidc', display_name: 'Dex', start_url: 'https://auth.example.com/v1/sso/dex/start',
+    password_reset_url: 'https://auth.example.com/v1/sso/dex/start?reset=1',
+  };
+  const corp = {
+    slug: 'corp', kind: 'saml', display_name: 'Example Corp', start_url: 'https://auth.example.com/v1/sso/corp/start',
+    password_reset_url: 'https://id.example/reset',
+  };
+  const g = globalThis as { bosonSSO?: unknown };
+  afterEach(() => { delete g.bosonSSO; vi.restoreAllMocks(); });
+
+  it("Forgot password? offers each provider's reset, and opens an external one in the browser", async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const config = vi.fn(async () => ({ sso_providers: [dex, corp] }));
+    // No sign-in bridge (a phone): only the provider with its own page.
+    renderWith(buildFakeAuth({ config } as Partial<AuthService>), buildFakeDirectory(), buildFakeIdentity());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Forgot password?' }));
+    expect(await screen.findByText('Signed in with Example Corp?')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reset your password at Dex' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Reset your password at Example Corp' }));
+    expect(open).toHaveBeenCalledWith('https://id.example/reset', '_blank', 'noopener,noreferrer');
+    expect(await screen.findByText(/Reset your password on Example Corp's page in your browser/)).toBeInTheDocument();
+  });
+
+  it('runs the provider sign-in with reset=1 where it can, and says to finish in the browser', async () => {
+    const opened: string[] = [];
+    g.bosonSSO = {
+      begin: async () => ({ id: 'f', redirectUri: 'http://127.0.0.1:1/callback?s=1' }),
+      wait: () => new Promise(() => {}),
+      cancel: async () => {},
+      open: async (u: string) => { opened.push(u); },
+    };
+    const config = vi.fn(async () => ({ sso_providers: [dex] }));
+    renderWith(buildFakeAuth({ config } as Partial<AuthService>), buildFakeDirectory(), buildFakeIdentity());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Forgot password?' }));
+    await user.click(await screen.findByRole('button', { name: 'Reset your password at Dex' }));
+    expect(await screen.findByText(/Reset your password at Dex in your browser, then sign in there/)).toBeInTheDocument();
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(new URL(opened[0]!).searchParams.get('reset')).toBe('1');
+  });
+
+  it('a refused password sign-in points at the provider button', async () => {
+    g.bosonSSO = { begin: async () => ({ id: 'f', redirectUri: 'x' }), wait: async () => ({}), cancel: async () => {}, open: async () => {} };
+    const config = vi.fn(async () => ({ sso_providers: [dex] }));
+    const signIn = vi.fn(async () => { throw new AuthError('invalid_credentials', 'nope', 401); });
+    renderWith(buildFakeAuth({ config, signIn } as Partial<AuthService>), buildFakeDirectory(), buildFakeIdentity());
+    const user = userEvent.setup();
+    await screen.findByRole('button', { name: 'Continue with Dex' });
+    await user.type(screen.getByPlaceholderText('username or email'), 'ada');
+    await user.type(screen.getByPlaceholderText('password'), 'provider-password');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Wrong username, email or password.');
+    expect(alert).toHaveTextContent('Have a Dex account? Use the “Continue with Dex” button instead.');
   });
 });

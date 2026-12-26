@@ -96,6 +96,9 @@ describe('LoginBloc', () => {
         notice: null,
         ssoProviders: [],
         ssoPending: null,
+        ssoResetting: false,
+        passwordResets: [],
+        ssoHint: null,
         identityPrompt: null,
         fieldErrors: {},
       });
@@ -534,12 +537,12 @@ describe('LoginBloc — sign in with a provider', () => {
     };
   }
 
-  it('shows no providers outside the desktop app', async () => {
+  it('shows no providers where the app has no sign-in bridge (phones)', async () => {
     const config = vi.fn(async () => ({ sso_providers: [provider] }));
     const { bloc } = buildBloc({ auth: { config } as never, sso: null });
     await bloc.loadProviders();
-    expect(config).not.toHaveBeenCalled();
     expect(bloc.getState().ssoProviders).toEqual([]);
+    expect(bloc.getState().passwordResets).toEqual([]);
   });
 
   it('opens the browser with PKCE, exchanges the code and goes straight in: no passphrase for an existing key', async () => {
@@ -640,5 +643,151 @@ describe('LoginBloc — sign in with a provider', () => {
     await bloc.abandonIdentityPrompt();
     expect(auth.signOut).toHaveBeenCalled();
     expect(bloc.getState().identityPrompt).toBeNull();
+  });
+});
+
+describe('LoginBloc — SSO accounts and passwords', () => {
+  const session = { access_token: 'a', expires_at: 0, refresh_token: 'r', session_id: 's', user: { id: 'usr_1', username: 'ada', email: null, email_verified: false, role: 'user', user_metadata: {} } };
+  // An OIDC provider whose reset is its own sign-in with reset=1, and one
+  // with its own reset page.
+  const oidc = {
+    slug: 'dex', kind: 'oidc', display_name: 'Dex', start_url: 'https://auth.example.com/v1/sso/dex/start',
+    password_reset_url: 'https://auth.example.com/v1/sso/dex/start?reset=1',
+  };
+  const saml = {
+    slug: 'corp', kind: 'saml', display_name: 'Example Corp', start_url: 'https://auth.example.com/v1/sso/corp/start',
+    password_reset_url: 'https://id.example/reset-password',
+  };
+  const plain = { slug: 'other', kind: 'saml', display_name: 'Other', start_url: 'https://auth.example.com/v1/sso/other/start' };
+
+  function fakeSSO(result: { code?: string; error?: string }): SSOBridge & { opened: string[] } {
+    const opened: string[] = [];
+    return {
+      opened,
+      begin: vi.fn(async () => ({ id: 'f1', redirectUri: 'http://127.0.0.1:5555/callback?s=xyz' })),
+      wait: vi.fn(async () => result),
+      cancel: vi.fn(async () => {}),
+      open: vi.fn(async (u: string) => { opened.push(u); }),
+    };
+  }
+
+  it('lists the providers that say where to reset a password', async () => {
+    const { bloc } = buildBloc({
+      auth: { config: vi.fn(async () => ({ sso_providers: [oidc, saml, plain] })) } as never,
+      sso: fakeSSO({}),
+    });
+    await bloc.loadProviders();
+    const r = bloc.getState().passwordResets;
+    expect(r.map((x) => [x.slug, x.kind])).toEqual([['dex', 'sso'], ['corp', 'external']]);
+  });
+
+  it('without a sign-in bridge (phones) offers only the external reset pages', async () => {
+    const { bloc } = buildBloc({
+      auth: { config: vi.fn(async () => ({ sso_providers: [oidc, saml] })) } as never,
+      sso: null,
+    });
+    await bloc.loadProviders();
+    expect(bloc.getState().passwordResets.map((x) => x.slug)).toEqual(['corp']);
+  });
+
+  it("opens the provider's own reset page in the browser and says what's next", async () => {
+    const opened: string[] = [];
+    const auth = buildFakeAuth({ config: vi.fn(async () => ({ sso_providers: [saml] })) } as never);
+    const bloc = new LoginBloc({
+      auth, directory: buildFakeDirectory(), identity: buildFakeIdentity(), sso: fakeSSO({}), openExternal: (u) => opened.push(u),
+    });
+    await bloc.loadProviders();
+    bloc.openForgot();
+    await bloc.resetPasswordAt('corp');
+    expect(opened).toEqual(['https://id.example/reset-password']);
+    expect(bloc.getState().forgotOpen).toBe(false);
+    expect(bloc.getState().notice).toMatch(/Example Corp's page in your browser, then come back and use “Continue with Example Corp”/);
+    expect(bloc.getState().busy).toBe(false);
+  });
+
+  it('runs the provider sign-in with reset=1 and ends signed in', async () => {
+    const sso = fakeSSO({ code: 'bsc_1' });
+    const exchangeSSOCode = vi.fn(async () => session);
+    const { bloc, identity } = buildBloc({
+      auth: { config: vi.fn(async () => ({ sso_providers: [oidc] })), exchangeSSOCode } as never,
+      sso,
+    });
+    await bloc.loadProviders();
+    bloc.openForgot();
+    const p = bloc.resetPasswordAt('dex');
+    expect(bloc.getState().ssoPending).toBe('dex');
+    expect(bloc.getState().ssoResetting).toBe(true);
+    expect(bloc.getState().forgotOpen).toBe(false);
+    await p;
+    const url = new URL(sso.opened[0]!);
+    // The same start as "Continue with Dex", plus reset=1.
+    expect(url.origin + url.pathname).toBe(oidc.start_url);
+    expect(url.searchParams.get('reset')).toBe('1');
+    expect(url.searchParams.get('return_to')).toBe('http://127.0.0.1:5555/callback?s=xyz');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(exchangeSSOCode).toHaveBeenCalledWith('bsc_1', expect.any(String), 'Dex');
+    expect(identity.restoreFromStorage).toHaveBeenCalledWith('usr_1');
+    expect(bloc.getState()).toMatchObject({ busy: false, ssoPending: null, ssoResetting: false, error: null });
+  });
+
+  it('a cancelled reset flow says nothing', async () => {
+    const { bloc } = buildBloc({
+      auth: { config: vi.fn(async () => ({ sso_providers: [oidc] })) } as never,
+      sso: fakeSSO({ error: 'cancelled' }),
+    });
+    await bloc.loadProviders();
+    await bloc.resetPasswordAt('dex');
+    expect(bloc.getState()).toMatchObject({ busy: false, ssoPending: null, ssoResetting: false, error: null });
+  });
+
+  it('points a refused password sign-in at the provider buttons', async () => {
+    const { bloc } = buildBloc({
+      auth: {
+        config: vi.fn(async () => ({ sso_providers: [oidc] })),
+        signIn: vi.fn(async () => { throw new AuthError('invalid_credentials', 'nope', 401); }),
+      } as never,
+      sso: fakeSSO({}),
+    });
+    await bloc.loadProviders();
+    bloc.setLogin('ada');
+    bloc.setPassword('provider-password');
+    await bloc.signIn();
+    expect(bloc.getState().error).toBe('Wrong username, email or password.');
+    expect(bloc.getState().ssoHint).toBe('Have a Dex account? Use the “Continue with Dex” button instead.');
+    // Gone with the next try and on the other tab.
+    bloc.setMode('signup');
+    expect(bloc.getState().ssoHint).toBeNull();
+  });
+
+  it('lists several providers in one hint', async () => {
+    const { bloc } = buildBloc({
+      auth: {
+        config: vi.fn(async () => ({ sso_providers: [saml, oidc, plain] })),
+        signIn: vi.fn(async () => { throw new AuthError('invalid_credentials', 'nope', 401); }),
+      } as never,
+      sso: fakeSSO({}),
+    });
+    await bloc.loadProviders();
+    await bloc.signIn();
+    expect(bloc.getState().ssoHint).toBe('Have an Example Corp, Dex or Other account? Use its “Continue with …” button instead.');
+  });
+
+  it('gives no hint without provider buttons, or for other errors', async () => {
+    const none = buildBloc({
+      auth: { config: vi.fn(async () => ({ sso_providers: [] })), signIn: vi.fn(async () => { throw new AuthError('invalid_credentials', 'nope', 401); }) } as never,
+      sso: fakeSSO({}),
+    });
+    await none.bloc.loadProviders();
+    await none.bloc.signIn();
+    expect(none.bloc.getState().ssoHint).toBeNull();
+
+    const limited = buildBloc({
+      auth: { config: vi.fn(async () => ({ sso_providers: [oidc] })), signIn: vi.fn(async () => { throw new AuthError('rate_limited', 'slow', 429); }) } as never,
+      sso: fakeSSO({}),
+    });
+    await limited.bloc.loadProviders();
+    await limited.bloc.signIn();
+    expect(limited.bloc.getState().ssoHint).toBeNull();
   });
 });

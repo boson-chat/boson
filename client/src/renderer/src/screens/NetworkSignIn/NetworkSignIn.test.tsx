@@ -188,3 +188,57 @@ describe('NetworkSignIn on a self-hosted web client', () => {
     expect(mainAuth.getState().session).toBeNull();
   });
 });
+
+describe('NetworkSignIn — SSO accounts', () => {
+  const g = globalThis as { bosonSSO?: unknown };
+  afterEach(() => { delete g.bosonSSO; vi.restoreAllMocks(); });
+  const providers = [
+    { slug: 'dex', kind: 'oidc', display_name: 'Dex', start_url: `${NET}/v1/sso/dex/start`, password_reset_url: `${NET}/v1/sso/dex/start?reset=1` },
+    { slug: 'corp', kind: 'saml', display_name: 'Example Corp', start_url: `${NET}/v1/sso/corp/start`, password_reset_url: 'https://id.example/reset' },
+  ];
+
+  it('points a refused sign-in at the provider buttons', async () => {
+    g.bosonSSO = { begin: async () => ({ id: 'f', redirectUri: 'x' }), wait: async () => ({}), cancel: async () => {}, open: async () => {} };
+    const { accounts } = setup({ sso_providers: providers });
+    await openPrompt(accounts);
+    await screen.findByRole('button', { name: 'Sign in with Dex' });
+    fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: 'ada' } });
+    fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'wrong' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/Wrong username/);
+    expect(alert.textContent).toMatch(/Have a Dex or Example Corp account\? Use its “Sign in with …” button instead\./);
+  });
+
+  it("Forgot password? opens a provider's own reset page", async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { accounts } = setup({ sso_providers: providers });
+    await openPrompt(accounts);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forgot password?' }));
+    // No sign-in bridge here: only the external page.
+    expect(screen.queryByRole('button', { name: 'Reset your password at Dex' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset your password at Example Corp' }));
+    expect(open).toHaveBeenCalledWith('https://id.example/reset', '_blank', 'noopener,noreferrer');
+    expect(await screen.findByText(/Reset your password on Example Corp's page in your browser, then come back and sign in\./)).toBeTruthy();
+  });
+
+  it('Forgot password? runs the provider sign-in with reset=1', async () => {
+    const opened: string[] = [];
+    g.bosonSSO = {
+      begin: async () => ({ id: 'f', redirectUri: 'http://127.0.0.1:1/callback?s=1' }),
+      wait: () => new Promise(() => {}),
+      cancel: async () => {},
+      open: async (u: string) => { opened.push(u); },
+    };
+    const { accounts } = setup({ sso_providers: providers });
+    await openPrompt(accounts);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forgot password?' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset your password at Dex' }));
+    await screen.findByText(/Reset your password at Dex in your browser, then sign in there to come back\./);
+    await waitFor(() => expect(opened).toHaveLength(1));
+    const u = new URL(opened[0]!);
+    expect(u.origin + u.pathname).toBe(`${NET}/v1/sso/dex/start`);
+    expect(u.searchParams.get('reset')).toBe('1');
+    expect(u.searchParams.get('return_to')).toBe('http://127.0.0.1:1/callback?s=1');
+  });
+});

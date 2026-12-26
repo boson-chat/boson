@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Field, Input, Modal, Tabs } from '@boson/shared';
 import {
-  AuthError, SSO_CANCELLED, closedSignupLine, describeAuthError, guestAccessAllowed, signInWithProvider, signupMode, ssoBridge, validateUsername,
-  type AuthConfig, type AuthService, type SSOProvider,
+  AuthError, SSO_CANCELLED, closedSignupLine, describeAuthError, guestAccessAllowed, openExternally, providerAccountHint,
+  providerPasswordResets, signInWithProvider, signupMode, ssoBridge, validateUsername,
+  type AuthConfig, type AuthService, type PasswordReset, type SSOProvider,
 } from '../../modules/auth';
 import { LeaveGuestConfirm } from '../../components/LeaveGuestConfirm';
 import {
@@ -171,10 +172,16 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [ssoPending, setSsoPending] = useState<SSOProvider | null>(null);
+  // The pending provider sign-in is a password reset there.
+  const [ssoResetting, setSsoResetting] = useState(false);
+  // Under a refused sign-in: "Have a <provider> account? Use its button."
+  const [ssoHint, setSsoHint] = useState<string | null>(null);
   const flow = useRef<{ cancel(): void } | null>(null);
   useEffect(() => () => flow.current?.cancel(), []);
   const sso = ssoBridge();
   const providers = sso ? cfg?.sso_providers ?? [] : [];
+  // "Forgot password?": where the providers' users reset theirs.
+  const resets = providerPasswordResets(cfg?.sso_providers ?? [], sso);
   const reasonText = REASON_TEXT[reason](name);
   const usernameProblem = mode === 'signup' && username ? validateUsername(username) : null;
 
@@ -214,6 +221,7 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
     setBusy(true);
     setError(null);
     setNotice(null);
+    setSsoHint(null);
     try {
       await fn();
     } catch (err) {
@@ -221,6 +229,8 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
         setView('verify');
       } else {
         setError(describeAuthError(err));
+        // Maybe the provider's username and password, typed here.
+        if (err instanceof AuthError && err.code === 'invalid_credentials') setSsoHint(providerAccountHint(providers, 'Sign in with'));
       }
     } finally {
       setBusy(false);
@@ -234,6 +244,7 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
 
   const signUp = (e: Event): void => {
     e.preventDefault();
+    setSsoHint(null);
     if (inviteOnly && !invite.trim()) { setError(`Enter the invite code ${name}'s admins gave you.`); return; }
     if (usernameProblem) { setError(usernameProblem); return; }
     void run(async () => {
@@ -247,18 +258,36 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
     });
   };
 
-  const withProvider = (p: SSOProvider): void => {
+  const withProvider = (p: SSOProvider, resetting = false): void => {
     if (!sso) return;
     setError(null);
+    setNotice(null);
+    setSsoHint(null);
     setSsoPending(p);
+    setSsoResetting(resetting);
     const f = signInWithProvider(auth, sso, p);
     flow.current = f;
-    f.done.then(() => { flow.current = null; setSsoPending(null); done(); }, (err) => {
+    f.done.then(() => { flow.current = null; setSsoPending(null); setSsoResetting(false); done(); }, (err) => {
       if (flow.current !== f) return;
       flow.current = null;
       setSsoPending(null);
+      setSsoResetting(false);
       if (!(err instanceof AuthError && err.code === SSO_CANCELLED)) setError(describeAuthError(err));
     });
+  };
+
+  // "Reset your password at <provider>": its page in the browser, or its
+  // sign-in with the reset screen first (ends signed in).
+  const resetAt = (r: PasswordReset): void => {
+    setView('form');
+    setError(null);
+    if (r.kind === 'external') {
+      openExternally(r.url);
+      const back = providers.some((p) => p.slug === r.slug) ? `then come back and use “Sign in with ${r.name}”.` : 'then come back and sign in.';
+      setNotice(`Reset your password on ${r.name}'s page in your browser, ${back}`);
+      return;
+    }
+    withProvider(r.provider, true);
   };
 
   if (view === 'boson-chat' && federated) {
@@ -355,6 +384,19 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
             {view === 'forgot' && <Button type="submit" variant="primary" fullWidth loading={busy} disabled={busy}>Send reset link</Button>}
             <Button variant="ghost" fullWidth disabled={busy} onClick={() => { setView('form'); setError(null); }}>Back to sign in</Button>
           </div>
+          {resets.length > 0 && (
+            <div class="login-sso login-sso-reset" aria-label={`Reset your ${name} password at your sign-in provider`}>
+              <div class="login-sso-divider" aria-hidden="true"><span>or</span></div>
+              {resets.map((r) => (
+                <div key={r.slug} class="login-sso-reset-row">
+                  <span class="login-sso-reset-text">Signed in with {r.name}?</span>
+                  <Button type="button" variant="secondary" fullWidth disabled={busy} onClick={() => resetAt(r)}>
+                    Reset your password at {r.name}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </form>
       </div>
     );
@@ -444,7 +486,13 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
         {mode === 'signup' && cfg?.require_email_verification && (
           <p class="netauth-hint">{name} emails you a link to verify your address before you can sign in.</p>
         )}
-        {error && <div class="login-error" role="alert">{error}</div>}
+        {error && (
+          <div class="login-error" role="alert">
+            {error}
+            {ssoHint && <span class="login-error-hint">{ssoHint}</span>}
+          </div>
+        )}
+        {notice && <div class="login-notice" role="status">{notice}</div>}
         <div class="netauth-actions">
           <Button type="submit" variant="primary" fullWidth loading={busy && !ssoPending} disabled={busy || !!ssoPending}>
             {mode === 'login' ? 'Sign in' : 'Create account'}
@@ -463,7 +511,11 @@ export function NetworkSignInForm({ auth, authHost, name, cfg, cfgError, reason,
           {ssoPending ? (
             <div class="login-sso-waiting" role="status">
               <span class="login-sso-spinner" aria-hidden="true" />
-              <span>Finish signing in with {ssoPending.display_name || ssoPending.slug} in your browser.</span>
+              <span>
+                {ssoResetting
+                  ? `Reset your password at ${ssoPending.display_name || ssoPending.slug} in your browser, then sign in there to come back.`
+                  : `Finish signing in with ${ssoPending.display_name || ssoPending.slug} in your browser.`}
+              </span>
               <Button variant="ghost" size="sm" onClick={() => { flow.current?.cancel(); }}>Cancel</Button>
             </div>
           ) : providers.map((p) => (
