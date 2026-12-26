@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/preact';
 import { BouncerNetworksPanel } from './DirectoryScreen';
-import type { DirectoryBloc } from './DirectoryBloc';
+import { BOUNCER_DISCOVERY_CANCELLED, type DirectoryBloc } from './DirectoryBloc';
 import type { SavedServer } from '../../modules/session';
 import { SecureBouncerStore, setBouncerStore } from '../../modules/chat/bouncer.store';
 import { InMemorySecureStorage } from '../../shared/secure-storage';
@@ -20,6 +20,7 @@ function stubBloc(over: Partial<DirectoryBloc> = {}): DirectoryBloc {
     discoverBouncerNetworks: vi.fn(async () => []),
     connectBouncerNetwork: vi.fn(),
     removeBouncerNetwork: vi.fn(),
+    cancelBouncerDiscovery: vi.fn(),
     ...over,
   } as unknown as DirectoryBloc;
 }
@@ -57,6 +58,28 @@ describe('BouncerNetworksPanel — discovery', () => {
     await waitFor(() => expect(screen.getAllByText('libera').length).toBeGreaterThan(0));
     // libera (already added) shows the "Added" badge.
     expect(screen.getByText('Added')).toBeInTheDocument();
+  });
+
+  it('shows the link while the bouncer waits for the sign-in to be allowed, and cancels', async () => {
+    let fail: (e: Error) => void = () => {};
+    const cancelBouncerDiscovery = vi.fn(() => fail(new Error(BOUNCER_DISCOVERY_CANCELLED)));
+    const bloc = stubBloc({
+      cancelBouncerDiscovery,
+      discoverBouncerNetworks: vi.fn((onApproval?: (a: { message: string; url: string }) => void) => new Promise<string[]>((_, reject) => {
+        fail = reject;
+        onApproval?.({ message: 'Sign in on the website…', url: 'https://evrd.example/irc/approve/tok' });
+      })),
+    });
+    render(<BouncerNetworksPanel bloc={bloc} connections={[]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Pull from bouncer/ }));
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the link' }));
+    expect(open).toHaveBeenCalledWith('https://evrd.example/irc/approve/tok', '_blank', 'noopener');
+    open.mockRestore();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(cancelBouncerDiscovery).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open the link' })).not.toBeInTheDocument());
+    expect(screen.queryByText(/Couldn't reach your bouncer/)).not.toBeInTheDocument(); // cancelling isn't an error
   });
 
   it('surfaces a discovery error', async () => {

@@ -31,7 +31,7 @@ import { useUnreadNotes } from '../Notifications/NotificationsPanel';
 import { getVoiceController } from '../../modules/voice';
 import { MovedNotice } from '../../components/MovedNotice';
 import { AtomLoader, Avatar, Badge, BarLoader, Button, EmptyState, Field, Input, ListRow, Modal, PageHeader, Select, StatusDot, Tabs, Toggle, WarningBanner } from '@boson/shared';
-import { DirectoryBloc, type DirectoryState, activeConnection } from './DirectoryBloc';
+import { BOUNCER_DISCOVERY_CANCELLED, DirectoryBloc, type BouncerApproval, type DirectoryState, activeConnection } from './DirectoryBloc';
 import { findListing } from '../../modules/directory/listing-match';
 import { joinsLabel } from '../../modules/directory/autojoin';
 import { HostServerModal } from './HostServerModal';
@@ -878,6 +878,8 @@ export function BouncerNetworksPanel({ bloc, connections }: {
   const [discovering, setDiscovering] = useState(false);
   const [discovered, setDiscovered] = useState<string[] | null>(null);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
+  // The bouncer waits for this sign-in to be allowed on its website (evrd).
+  const [approval, setApproval] = useState<BouncerApproval | null>(null);
   // Filters both the discovered list and the saved networks below. Big
   // bouncers (public BNC services) carry hundreds of networks, so scrolling
   // to find one isn't workable.
@@ -911,14 +913,19 @@ export function BouncerNetworksPanel({ bloc, connections }: {
     setDiscovering(true);
     setDiscoverError(null);
     setDiscovered(null);
+    setApproval(null);
     try {
-      setDiscovered(await bloc.discoverBouncerNetworks());
+      setDiscovered(await bloc.discoverBouncerNetworks(setApproval));
     } catch (err) {
-      setDiscoverError(err instanceof Error ? err.message : 'Discovery failed.');
+      const msg = err instanceof Error ? err.message : 'Discovery failed.';
+      if (msg !== BOUNCER_DISCOVERY_CANCELLED) setDiscoverError(msg);
     } finally {
       setDiscovering(false);
+      setApproval(null);
     }
   };
+  // A probe waiting on the website ends when this tab goes.
+  useEffect(() => () => bloc.cancelBouncerDiscovery(), [bloc]);
 
   return (
     <div class="directory-bouncer">
@@ -966,6 +973,24 @@ export function BouncerNetworksPanel({ bloc, connections }: {
           </Button>
           {discovering && <AtomLoader size={18} />}
         </div>
+      )}
+
+      {discovering && approval && (
+        <WarningBanner tone="info" title="Allow this sign-in on your bouncer's website">
+          <p>
+            Your bouncer didn't take the password as is and wants this sign-in allowed on its
+            website first. Open the link and allow it: your networks load here once you have.
+            The link works once, for a few minutes.
+          </p>
+          <div class="directory-bouncer-approval-actions">
+            <Button size="sm" onClick={() => { window.open(approval.url, '_blank', 'noopener'); }}>Open the link</Button>
+            <Button variant="ghost" size="sm" onClick={() => bloc.cancelBouncerDiscovery()}>Cancel</Button>
+          </div>
+          <p class="directory-hint">
+            To skip this next time, put an IRC client password from your bouncer's website in
+            User Settings → Bouncer.
+          </p>
+        </WarningBanner>
       )}
 
       {discoverError && (
