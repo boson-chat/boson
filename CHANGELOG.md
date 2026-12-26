@@ -1,3 +1,9 @@
+## [0.111.1](https://github.com/boson-chat/boson/compare/v0.111.0...v0.111.1) (2026-12-26)
+
+### Bug Fixes
+
+* **directory:** wait for evrd's website approval when pulling from a bouncer ([#192](https://github.com/boson-chat/boson/issues/192)) ([9d2ad7f](https://github.com/boson-chat/boson/commit/9d2ad7fe9f51fb4ab12164d306fb9188659e3c21))
+
 ## [0.111.0](https://github.com/boson-chat/boson/compare/v0.110.4...v0.111.0) (2026-12-26)
 
 ### Features
