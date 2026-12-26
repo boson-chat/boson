@@ -434,6 +434,12 @@
   align-items: center;
   gap: var(--space-3);
 }
+/* The bouncer waits for the sign-in to be allowed on its website. */
+.directory-bouncer-approval-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
 .directory-bouncer-discovered {
   display: flex;
   flex-direction: column;

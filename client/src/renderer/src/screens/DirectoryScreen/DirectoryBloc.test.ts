@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { DirectoryBloc, type DirectoryState, activeConnection } from './DirectoryBloc';
+import { BOUNCER_DISCOVERY_CANCELLED, DirectoryBloc, type DirectoryState, activeConnection } from './DirectoryBloc';
 import type { AuthService } from '../../modules/auth';
 import type { DirectoryService, Server, User } from '../../modules/directory';
 import type {
@@ -2541,6 +2541,72 @@ describe('DirectoryBloc', () => {
         // The batch end resolves at once — no capture window.
         await expect(p).resolves.toEqual(['Libera', 'IRC Forever']);
         expect(probe.disconnectCalls).toBeGreaterThanOrEqual(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      bloc.dispose();
+    });
+
+    // evrd signs a password it doesn't take as is in on no network and
+    // waits for it to be allowed on its website: the probe used to close
+    // after 4s and show "No networks found".
+    it('waits for a soju-style bouncer that wants the sign-in allowed on its website', async () => {
+      const { bloc, engine } = await makeBloc();
+      vi.useFakeTimers();
+      try {
+        const approvals: { message: string; url: string }[] = [];
+        const p = bloc.discoverBouncerNetworks((a) => approvals.push(a));
+        const probe = engine.sessionFor('__bouncer-probe__');
+        probe._emitEvent({ Kind: 'CAP', From: 'evrd', Target: '', Args: ['ACK', 'batch soju.im/bouncer-networks'], Message: 'batch soju.im/bouncer-networks', Raw: '' });
+        probe._emitEvent({ Kind: '001', From: 'evrd', Target: 'me', Message: 'Welcome to evrd - a bouncer connection, on no network', Raw: '' });
+        probe._emitEvent({ Kind: 'PRIVMSG', From: '*status', Target: 'me', Message: 'Sign in on the website to connect: https://evrd.example/irc/approve/tok (the link works once, for 5 minutes).', Raw: '' });
+        expect(approvals).toEqual([{ message: expect.stringContaining('Sign in on the website'), url: 'https://evrd.example/irc/approve/tok' }]);
+        probe._emitEvent({ Kind: 'PRIVMSG', From: '*status', Target: 'me', Message: 'Waiting to be allowed on the website: https://evrd.example/irc/approve/tok', Raw: '' });
+        await vi.advanceTimersByTimeAsync(60_000); // well past the 4s capture window: still waiting
+        expect(probe.disconnectCalls).toBe(0);
+        expect(probe.rawCalls.filter((l) => l === 'BOUNCER LISTNETWORKS')).toHaveLength(1);
+
+        probe._emitEvent({ Kind: 'PRIVMSG', From: '*status', Target: 'me', Message: 'Allowed — you are signed in.', Raw: '' });
+        expect(probe.rawCalls.filter((l) => l === 'BOUNCER LISTNETWORKS')).toHaveLength(2); // asked again
+        probe._emitEvent({ Kind: 'BATCH', From: 'evrd', Target: '', Args: ['+2', 'soju.im/bouncer-networks'], Message: 'soju.im/bouncer-networks', Raw: '' });
+        probe._emitEvent({ Kind: 'BOUNCER', From: 'evrd', Target: '', Args: ['NETWORK', '1', 'name=Libera'], Message: '', Tags: { batch: '2' }, Raw: '' });
+        probe._emitEvent({ Kind: 'BATCH', From: 'evrd', Target: '', Args: ['-2'], Message: '-2', Raw: '' });
+        await expect(p).resolves.toEqual(['Libera']);
+      } finally {
+        vi.useRealTimers();
+      }
+      bloc.dispose();
+    });
+
+    it('cancels a discovery waiting for the website', async () => {
+      const { bloc, engine } = await makeBloc();
+      const p = bloc.discoverBouncerNetworks();
+      const probe = engine.sessionFor('__bouncer-probe__');
+      probe._emitEvent({ Kind: 'CAP', From: 'evrd', Target: '', Args: ['ACK', 'soju.im/bouncer-networks'], Message: 'soju.im/bouncer-networks', Raw: '' });
+      probe._emitEvent({ Kind: '001', From: 'evrd', Target: 'me', Message: 'welcome', Raw: '' });
+      probe._emitEvent({ Kind: 'PRIVMSG', From: '*status', Target: 'me', Message: 'Sign in on the website to connect: https://evrd.example/irc/approve/tok', Raw: '' });
+      bloc.cancelBouncerDiscovery();
+      await expect(p).rejects.toThrow(BOUNCER_DISCOVERY_CANCELLED);
+      expect(probe.disconnectCalls).toBeGreaterThanOrEqual(1);
+      // A new one may start.
+      const again = bloc.discoverBouncerNetworks();
+      bloc.cancelBouncerDiscovery();
+      await expect(again).rejects.toThrow(BOUNCER_DISCOVERY_CANCELLED);
+      bloc.dispose();
+    });
+
+    it("says what a soju-style bouncer said when it never lists its networks", async () => {
+      const { bloc, engine } = await makeBloc();
+      vi.useFakeTimers();
+      try {
+        const p = bloc.discoverBouncerNetworks();
+        const caught = p.catch((e: Error) => e);
+        const probe = engine.sessionFor('__bouncer-probe__');
+        probe._emitEvent({ Kind: 'CAP', From: 'evrd', Target: '', Args: ['ACK', 'soju.im/bouncer-networks'], Message: 'soju.im/bouncer-networks', Raw: '' });
+        probe._emitEvent({ Kind: '001', From: 'evrd', Target: 'me', Message: 'welcome', Raw: '' });
+        probe._emitEvent({ Kind: 'PRIVMSG', From: '*status', Target: 'me', Message: 'Send your authenticator code', Raw: '' });
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(String(await caught)).toMatch(/didn't list its networks.*authenticator code/);
       } finally {
         vi.useRealTimers();
       }

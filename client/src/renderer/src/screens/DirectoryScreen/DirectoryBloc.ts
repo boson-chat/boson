@@ -265,6 +265,20 @@ const BOUNCER_PROBE_ID = '__bouncer-probe__';
 const BOUNCER_PROBE_WELCOME_MS = 10000;
 // After 001, how long to collect *status reply lines before resolving.
 const BOUNCER_PROBE_CAPTURE_MS = 4000;
+// How long a probe stays open while the bouncer waits for the sign-in to be
+// allowed on its website (evrd's sign-in links last 5 minutes).
+const BOUNCER_PROBE_APPROVAL_MS = 5 * 60_000;
+
+// A bouncer asking for its sign-in to be allowed on its website: what it
+// said, and the link in it.
+export const BOUNCER_DISCOVERY_CANCELLED = 'Bouncer discovery cancelled.';
+
+export interface BouncerApproval {
+  message: string;
+  url: string;
+}
+
+const URL_RE = /https?:\/\/[^\s<>"']+/;
 
 export class DirectoryBloc {
   private readonly auth: AuthService;
@@ -285,6 +299,7 @@ export class DirectoryBloc {
   private query = '';
   // One bouncer network-discovery probe at a time.
   private bouncerProbeInFlight = false;
+  private cancelBouncerProbe: (() => void) | null = null;
   private language = 'all';
   private tag = '';
   private sort: NetworkSort | '' = '';
@@ -1816,7 +1831,14 @@ export class DirectoryBloc {
   // no saved-session row, no UI artifacts — torn down in the finally. Rejects
   // with a user-facing message on no/incomplete profile, no welcome, or a
   // dropped connection (e.g. bad password). The serverPass is never logged.
-  async discoverBouncerNetworks(): Promise<string[]> {
+  //
+  // A soju-style bouncer may not take the password as it is and instead
+  // sign the probe in on no network, waiting for the sign-in to be allowed
+  // on its website (evrd: "Sign in on the website to connect: <link>"). The
+  // probe then stays open for that (onApproval gets the link, to show), asks
+  // again once the bouncer says more, and gives up with what it said rather
+  // than an empty list. cancelBouncerDiscovery ends a waiting probe.
+  async discoverBouncerNetworks(onApproval?: (a: BouncerApproval) => void): Promise<string[]> {
     if (!this.engine) throw new Error('Not connected to the engine yet.');
     if (this.bouncerProbeInFlight) throw new Error('A discovery is already in progress.');
     const profile = getBouncerStore().get();
@@ -1842,6 +1864,13 @@ export class DirectoryBloc {
         let unsubEvent: () => void = () => {};
         let unsubState: () => void = () => {};
         let session: ServerSession | null = null;
+        // A soju-style LISTNETWORKS was answered (its batch began, or FAIL).
+        let answered = false;
+        // The bouncer is waiting for the sign-in to be allowed on its website.
+        let awaitingApproval = false;
+        // *status lines after the welcome, for a soju-style bouncer that
+        // never answered: what it said instead.
+        const statusSaid: string[] = [];
         const cleanup = (): void => {
           unsubEvent();
           unsubState();
@@ -1858,8 +1887,19 @@ export class DirectoryBloc {
           if (captureTimer) clearTimeout(captureTimer);
           clearTimeout(welcomeTimer);
           cleanup();
+          this.cancelBouncerProbe = null;
           if (err) reject(err);
-          else resolve(sojuNetworks ? bouncerNetworkNames(listed) : parseZncNetworks(collected));
+          else if (sojuNetworks && !answered) {
+            const said = statusSaid[statusSaid.length - 1] ?? diagnostics[diagnostics.length - 1];
+            reject(new Error(said
+              ? `Your bouncer didn't list its networks. Bouncer said: "${said}"`
+              : "Your bouncer didn't list its networks — check the username and password in User Settings → Bouncer."));
+          } else resolve(sojuNetworks ? bouncerNetworkNames(listed) : parseZncNetworks(collected));
+        };
+        this.cancelBouncerProbe = () => finish(new Error(BOUNCER_DISCOVERY_CANCELLED));
+        const restartCapture = (ms: number): void => {
+          if (captureTimer) clearTimeout(captureTimer);
+          captureTimer = setTimeout(() => finish(), ms);
         };
         // If we never see the welcome, give up rather than hang.
         const welcomeTimer = setTimeout(
@@ -1877,7 +1917,9 @@ export class DirectoryBloc {
           bouncerNetworks: true,
         });
         unsubState = session.onState((s) => {
-          if (s === 'disconnected') {
+          if (s === 'disconnected' && awaitingApproval) {
+            finish(new Error('Your bouncer closed the connection before the sign-in was allowed. Pull again to get a new link.'));
+          } else if (s === 'disconnected') {
             finish(new Error(withDiag(gotWelcome
               ? 'Bouncer connection closed during discovery.'
               : 'Bouncer closed the connection — check your credentials (and the self-signed-cert option if it applies).')));
@@ -1891,26 +1933,47 @@ export class DirectoryBloc {
           }
           if (e.Kind === '001') {
             gotWelcome = true;
+            clearTimeout(welcomeTimer);
             if (sojuNetworks) session?.raw('BOUNCER LISTNETWORKS');
             else session?.privmsg('*status', 'ListNetworks');
             // Collect the reply for a short window, then resolve (a
             // bouncer-networks reply resolves as soon as its batch ends).
-            captureTimer = setTimeout(() => finish(), BOUNCER_PROBE_CAPTURE_MS);
+            restartCapture(BOUNCER_PROBE_CAPTURE_MS);
             return;
           }
           if (sojuNetworks) {
             if (e.Kind === 'BATCH') {
               const ref = e.Args?.[0] ?? '';
-              if (ref.startsWith('+') && e.Args?.[1] === BOUNCER_NETWORKS_CAP) listBatch = ref.slice(1);
-              else if (listBatch !== null && ref === `-${listBatch}`) finish();
+              if (ref.startsWith('+') && e.Args?.[1] === BOUNCER_NETWORKS_CAP) {
+                listBatch = ref.slice(1);
+                answered = true;
+              } else if (listBatch !== null && ref === `-${listBatch}`) finish();
+              return;
+            }
+            if (gotWelcome && !answered && e.From === '*status' && (e.Kind === 'PRIVMSG' || e.Kind === 'NOTICE') && e.Message) {
+              statusSaid.push(e.Message);
+              const url = URL_RE.exec(e.Message)?.[0];
+              if (url && !awaitingApproval) {
+                // Signed in on no network until it's allowed on the website:
+                // keep the probe open for that.
+                awaitingApproval = true;
+                onApproval?.({ message: e.Message, url: url.replace(/[.,;:!?)]+$/, '') });
+                restartCapture(BOUNCER_PROBE_APPROVAL_MS);
+              } else if (awaitingApproval && !url) {
+                // It said something new (allowed): ask again.
+                session?.raw('BOUNCER LISTNETWORKS');
+                restartCapture(BOUNCER_PROBE_CAPTURE_MS);
+              }
               return;
             }
             if (e.Kind === 'BOUNCER') {
+              answered = true;
               const net = parseBouncerNetworkArgs(e.Args);
               if (net) listed.push(net);
               return;
             }
             if (e.Kind === 'FAIL' && (e.Args?.[0] ?? '').toUpperCase() === 'BOUNCER') {
+              answered = true;
               finish(new Error(`Bouncer refused to list networks: ${e.Message ?? 'unknown error'}`));
               return;
             }
@@ -1928,6 +1991,12 @@ export class DirectoryBloc {
     } finally {
       this.bouncerProbeInFlight = false;
     }
+  }
+
+  // Ends a bouncer discovery still in flight (one waiting for its sign-in
+  // to be allowed); it rejects with BOUNCER_DISCOVERY_CANCELLED.
+  cancelBouncerDiscovery(): void {
+    this.cancelBouncerProbe?.();
   }
 
   private async loadInitial(): Promise<void> {

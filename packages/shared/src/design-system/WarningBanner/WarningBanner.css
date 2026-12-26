@@ -7,7 +7,9 @@
      `max-height` from 0 to a generous upper bound, paired with
      opacity. Mount-on-show pattern: the parent toggles the banner
      based on state, so a CSS animation fires once per appearance. */
-  animation: bds-warning-enter var(--motion-base) var(--ease-out) both;
+  /* backwards, not both: the end frame's max-height would stay on after
+     the entrance and cut a taller banner (a phone's wrapped copy) short. */
+  animation: bds-warning-enter var(--motion-base) var(--ease-out) backwards;
 }
 
 @keyframes bds-warning-enter {
