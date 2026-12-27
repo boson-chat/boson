@@ -104,3 +104,45 @@ describe('QUIT lines', () => {
     expect(stored.some((m) => m.kind === 'quit' && m.from === 'alice')).toBe(true);
   });
 });
+
+// The member list keeps a row while the member record and the channel's
+// array are the same objects: away and back must come as new ones (an
+// edit in place left "away" on screen after the member came back).
+describe('away status reaches the member list', () => {
+  it('AWAY and back: new member records in new arrays, only where the nick is', () => {
+    const { emit, channel, joinWith } = makeChat();
+    joinWith('#a', 'me alice');
+    joinWith('#b', 'me bob');
+    const bBefore = channel('#b').members;
+
+    const a0 = channel('#a').members;
+    const alice0 = a0.find((m) => m.nick === 'alice')!;
+    emit({ Kind: 'AWAY', From: 'alice', Message: 'lunch' });
+    const a1 = channel('#a').members;
+    const alice1 = a1.find((m) => m.nick === 'alice')!;
+    expect(alice1.awayMessage).toBe('lunch');
+    expect(a1).not.toBe(a0);
+    expect(alice1).not.toBe(alice0);
+    expect(alice0.awayMessage).toBeUndefined(); // the old record is untouched
+
+    emit({ Kind: 'AWAY', From: 'alice', Message: '' });
+    const a2 = channel('#a').members;
+    const alice2 = a2.find((m) => m.nick === 'alice')!;
+    expect(alice2.awayMessage).toBeNull();
+    expect(a2).not.toBe(a1);
+    expect(alice2).not.toBe(alice1);
+
+    expect(channel('#b').members).toBe(bBefore);
+  });
+
+  it('301 (RPL_AWAY) sets the message the same way; unchanged is a no-op', () => {
+    const { emit, channel, joinWith } = makeChat();
+    joinWith('#a', 'me alice');
+    // Args[0] is the away nick in this client's events.
+    emit({ Kind: '301', Args: ['alice'], Message: 'brb' });
+    const a1 = channel('#a').members;
+    expect(a1.find((m) => m.nick === 'alice')!.awayMessage).toBe('brb');
+    emit({ Kind: '301', Args: ['alice'], Message: 'brb' });
+    expect(channel('#a').members).toBe(a1);
+  });
+});
