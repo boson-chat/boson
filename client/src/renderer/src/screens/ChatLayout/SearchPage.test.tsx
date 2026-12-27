@@ -11,7 +11,10 @@ import type { HistorySource } from '../../modules/search/history-pager';
 // back through the server's history, opening a result, the Context panel on
 // wide windows, and coming back to the same page.
 
-const NOW = Date.now();
+// The clock is fixed at midday: results are grouped by day, and "26 hours
+// ago" is only Yesterday after 2am (run just after midnight, it is two days
+// back — which failed CI at 01:50 UTC).
+const NOW = new Date(2026, 9, 29, 12, 0, 0).getTime();
 let n = 0;
 const msg = (from: string, text: string, minsAgo: number, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id: `m${++n}`, kind: 'message', from, text, timestamp: NOW - minsAgo * 60_000, msgid: `id${n}`, ...extra });
@@ -73,7 +76,7 @@ const resultTexts = () => screen.queryAllByRole('listitem')
   .filter((li) => li.classList.contains('search-result'))
   .map((li) => li.querySelector('.bds-row-sub')!.textContent);
 
-beforeEach(() => { vi.useFakeTimers(); });
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('SearchPage', () => {

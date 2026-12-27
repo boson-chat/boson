@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BOUNCER_DISCOVERY_CANCELLED, DirectoryBloc, type DirectoryState, activeConnection } from './DirectoryBloc';
+import { BOUNCER_DISCOVERY_CANCELLED, DirectoryBloc, type DirectoryState, activeConnection, gatewayRefusalText } from './DirectoryBloc';
 import type { AuthService } from '../../modules/auth';
 import type { DirectoryService, Server, User } from '../../modules/directory';
 import type {
@@ -2624,6 +2624,45 @@ describe('DirectoryBloc', () => {
       bloc.dispose();
     });
 
+    it('says when the web gateway refused the bouncer, not "check your credentials"', async () => {
+      const { bloc, engine } = await makeBloc();
+      const p = bloc.discoverBouncerNetworks();
+      const probe = engine.sessionFor('__bouncer-probe__');
+      probe._emitEvent({ Kind: 'ERROR', From: '', Target: '', Message: 'Gateway refused (port): port 7000 is not an IRC port', Raw: '' });
+      probe._setState('disconnected');
+      const err = String(await p.catch((e: Error) => e));
+      expect(err).toContain("This server's web gateway doesn't allow port 7000 — ask its admin to allow it, or use the desktop app.");
+      expect(err).toContain('Gateway said: "port 7000 is not an IRC port"');
+      expect(err).not.toMatch(/credentials/);
+      bloc.dispose();
+    });
+
+    it("explains a gateway refusal that only reached the probe as the connection's error", async () => {
+      // The engine reports the gateway's ERROR as the error the connection
+      // ended on (before "disconnected"), when no ERROR event came first.
+      const { bloc, engine } = await makeBloc();
+      const p = bloc.discoverBouncerNetworks();
+      const probe = engine.sessionFor('__bouncer-probe__');
+      probe._setState('connecting', 'Gateway refused (address): that server is on an internal address');
+      probe._setState('disconnected');
+      const err = String(await p.catch((e: Error) => e));
+      expect(err).toMatch(/web gateway only reaches public addresses/);
+      expect(err).not.toMatch(/credentials/);
+      bloc.dispose();
+    });
+
+    it('a transport error alone still says "check your credentials", not "Bouncer said"', async () => {
+      const { bloc, engine } = await makeBloc();
+      const p = bloc.discoverBouncerNetworks();
+      const probe = engine.sessionFor('__bouncer-probe__');
+      probe._setState('connecting', 'EOF');
+      probe._setState('disconnected');
+      const err = String(await p.catch((e: Error) => e));
+      expect(err).toMatch(/check your credentials/);
+      expect(err).not.toMatch(/Bouncer said|EOF/);
+      bloc.dispose();
+    });
+
     it('rejects discovery when the bouncer profile is disabled', async () => {
       const storage = memoryStorage();
       const sessionStore = new SessionStore(storage);
@@ -3361,5 +3400,43 @@ describe('DirectoryBloc — a network\'s own auto-join channels', () => {
     expect(none.session.joinCalls).toEqual([]);
     none.bloc.dispose();
     info.mockRestore();
+  });
+});
+
+describe('gatewayRefusalText', () => {
+  it('a port the admin can allow: ask them, or use the desktop app', () => {
+    expect(gatewayRefusalText('Gateway refused (port): port 4353 is not an IRC port', 4353)).toBe(
+      "This server's web gateway doesn't allow port 4353 — ask its admin to allow it, or use the desktop app."
+      + ' Gateway said: "port 4353 is not an IRC port"',
+    );
+  });
+
+  it('a port never opened (a system or well-known service port): another port, or the desktop app', () => {
+    expect(gatewayRefusalText("Gateway refused (port): port 5432 is PostgreSQL' port, never opened through the gateway", 5432))
+      .toMatch(/^This server's web gateway never allows port 5432 — run your bouncer on another port, or use the desktop app\. Gateway said: "port 5432 is PostgreSQL' port, never opened through the gateway"$/);
+    expect(gatewayRefusalText('Gateway refused (port): port 443 is a system port, never an IRC one', 443))
+      .toMatch(/never allows port 443 — run your bouncer on another port/);
+  });
+
+  it('an internal address: use the public one', () => {
+    expect(gatewayRefusalText('Gateway refused (address): that server is on an internal address', 6697))
+      .toMatch(/only reaches public addresses, not your bouncer's — use the bouncer's public address, or the desktop app\. Gateway said: "that server is on an internal address"/);
+  });
+
+  it("couldn't connect: the gateway's reason, then check the host and port", () => {
+    expect(gatewayRefusalText("Gateway refused (connect): the server's name doesn't resolve", 6697)).toBe(
+      "This server's web gateway couldn't reach your bouncer: the server's name doesn't resolve. Check the host and port in User Settings → Bouncer.",
+    );
+  });
+
+  it("anything else: the gateway's reason as given", () => {
+    expect(gatewayRefusalText('Gateway refused (rate): too many new connections from your address; wait a minute', 6697)).toBe(
+      "This server's web gateway refused to connect to your bouncer: too many new connections from your address; wait a minute",
+    );
+  });
+
+  it('is null for anything that is not a gateway refusal', () => {
+    expect(gatewayRefusalText('Closing link: (me@1.2.3.4) [Access denied]', 6697)).toBeNull();
+    expect(gatewayRefusalText('EOF', 6697)).toBeNull();
   });
 });

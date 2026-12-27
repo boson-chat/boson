@@ -96,6 +96,17 @@ func TestTranslate_Quit(t *testing.T) {
 	assert.Equal(t, "goodbye", got.Message)
 }
 
+func TestTranslate_Error(t *testing.T) {
+	// A web gateway's refusal, sent before it closes the socket: forwarded
+	// so the renderer can say why rather than guess.
+	got := translate(girc.Event{
+		Command: girc.ERROR,
+		Params:  []string{"Gateway refused (port): port 4353 is not an IRC port"},
+	})
+	assert.Equal(t, "ERROR", got.Kind)
+	assert.Equal(t, "Gateway refused (port): port 4353 is not an IRC port", got.Message)
+}
+
 func TestTranslate_ForwardsHostFromSource(t *testing.T) {
 	got := translate(girc.Event{
 		Command: girc.PRIVMSG,
