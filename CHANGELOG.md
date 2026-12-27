@@ -1,3 +1,9 @@
+## [0.111.2](https://github.com/boson-chat/boson/compare/v0.111.1...v0.111.2) (2026-12-27)
+
+### Bug Fixes
+
+* **bouncer:** say when the web gateway refused the bouncer ([#183](https://github.com/boson-chat/boson/issues/183)) ([a74d224](https://github.com/boson-chat/boson/commit/a74d224f453a4c4f64bdbc58c657528aaca7972e))
+
 ## [0.111.1](https://github.com/boson-chat/boson/compare/v0.111.0...v0.111.1) (2026-12-26)
 
 ### Bug Fixes
