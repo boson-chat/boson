@@ -2,7 +2,7 @@ import type preact from 'preact';
 import type { Ref } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createPortal, memo } from 'preact/compat';
-import type { Signal } from '@preact/signals';
+import type { ReadonlySignal, Signal } from '@preact/signals';
 import type { ChatMember, ChatMessage, MemberPrefix } from '../../modules/chat';
 import { BarLoader, Button, Menu, MenuItem } from '@boson/shared';
 import { Copy, CornerUpLeft, Locate, MessagesSquare, UserRound } from 'lucide-preact';
@@ -32,6 +32,7 @@ import { DeletedText, useMessageExtras } from './reactions';
 import type { SheetAction } from './BottomSheet';
 import { useLongPress } from './long-press';
 import { isNarrow } from '../../shared/narrow';
+import { onNextFrame } from '../../shared/next-frame';
 import { buildNickContextActions, type NickActions } from './nick-actions';
 import { AT_BOTTOM_SLACK } from './scroll-resolve';
 import {
@@ -811,16 +812,42 @@ function listRows(items: readonly RenderItem[], guessedReplies = true): ListRow[
   return rows;
 }
 
+// A signal's value, re-rendering the component when it changes — but at most
+// once per animation frame (shared/next-frame.ts): lines arriving faster
+// than frames (a flood, a main thread that fell behind) render together.
+// Read with peek(), so a render for any other reason shows the latest too.
+export function useSignalByFrame<T>(sig: ReadonlySignal<T>): T {
+  const value = sig.peek();
+  const shown = useRef(value);
+  shown.current = value;
+  const [, bump] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    let waiting = false;
+    const off = sig.subscribe((v) => {
+      if (waiting || v === shown.current) return;
+      waiting = true;
+      onNextFrame(() => {
+        waiting = false;
+        if (alive && sig.peek() !== shown.current) bump((n) => n + 1);
+      });
+    });
+    return () => { alive = false; off(); };
+  }, [sig]);
+  return value;
+}
+
 export const MessageList = memo(function MessageList({
   messages, members, myNick, scrollRef, nickActions, channelName, avatarFor,
   onLoadOlder, onViewport, historySupported, historyLoading, historyExhausted, historyError, beginningNote,
   jump, search, toLatest = 0, replyContext, onOpenThread, threadJump,
 }: MessageListProps) {
-  // Reading `.value` subscribes THIS component to the channel's message signal.
-  // A metadata emit that re-renders the parent passes the same signal ref, so
-  // memo() bails — the list only re-renders when its messages actually change
-  // (or a non-signal prop like members/history flags does).
-  const allMsgs = messages.value;
+  // Subscribed to the channel's message signal, at most one render per
+  // frame (useSignalByFrame). A metadata emit that re-renders the parent
+  // passes the same signal ref, so memo() bails — the list only re-renders
+  // when its messages actually change (or a non-signal prop like
+  // members/history flags does).
+  const allMsgs = useSignalByFrame(messages);
   // Threads (threads.ts): kept with the conversation, brought up to date
   // with each new list (before the rows are laid out: a thread line that
   // comes or goes changes its row's height).
@@ -974,6 +1001,10 @@ export const MessageList = memo(function MessageList({
   }, [flashKey]);
   const freshnessBaseline = useRef<number>(Date.now());
   const animated = useRef(new Set<string>());
+  // Rows that came in fresh (animating in) and are still in the DOM: they
+  // stay `fresh` while they are (a row's props don't change on the next
+  // line's render), and not when they come back into view later.
+  const freshRows = useRef(new Set<string>());
   const elRef = scrollRef as { current: HTMLDivElement | null };
   const topSpacer = useRef<HTMLDivElement | null>(null);
   // The viewport: scrollTop and height, from scroll / resize (null until
@@ -1046,17 +1077,30 @@ export const MessageList = memo(function MessageList({
   const bottomPad = noLayout ? 0 : layout.total - layout.offsetOf(end);
 
   // Rows change height after they're laid out (an image or embed loads, the
-  // window is resized): one observer over the rows in the DOM.
+  // window is resized, a row re-rendered): one observer over the rows in the
+  // DOM. It measures just the rows it reports (after layout: no layout of
+  // its own), and the list lays out again only when a height changed — a
+  // row's first report, right after it was measured below, is no change.
   const observed = useRef(new Set<Element>());
   const ro = useMemo(() => (typeof ResizeObserver === 'undefined'
     ? null
-    : new ResizeObserver(() => setHeightsVersion((n) => n + 1))), []);
+    : new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const row = entry.target as HTMLElement;
+        const key = row.dataset['vkey'];
+        if (key && row.isConnected && rowHeights.set(key, row.getBoundingClientRect().height)) changed = true;
+      }
+      if (changed) setHeightsVersion((n) => n + 1);
+    })), []);
   useEffect(() => () => ro?.disconnect(), [ro]);
   const pendingSwitch = useRef(false);
 
-  // After every render: measure the rows in the DOM; when a height changed,
-  // render again (the spacers follow) before placing the viewport; else put
-  // it where it belongs: the bottom, or the anchor row where it was.
+  // After every render: measure the rows new to the DOM (the observer above
+  // keeps the others' heights); when a height changed, render again (the
+  // spacers follow) before placing the viewport; else put it where it
+  // belongs: the bottom, or the anchor row where it was. Measuring only the
+  // new rows keeps a line's cost to that line, not every row on screen.
   useLayoutEffect(() => {
     const el = elRef.current;
     if (!el) return;
@@ -1065,6 +1109,7 @@ export const MessageList = memo(function MessageList({
       pendingSwitch.current = true;
       freshnessBaseline.current = Date.now();
       animated.current = new Set(rows.map((r) => r.key));
+      freshRows.current.clear();
       reportedBottom.current = null;
       reportBottom(true);
       userScrolled.current = false;
@@ -1080,16 +1125,22 @@ export const MessageList = memo(function MessageList({
       atBottomRef.current = userAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight, movedUp, AT_BOTTOM_SLACK);
       placedTop.current = el.scrollTop;
     }
-    const present = new Set<Element>();
     let changed = false;
-    for (const child of Array.from(el.querySelectorAll<HTMLElement>('.vrow'))) {
-      present.add(child);
-      if (ro && !observed.current.has(child)) { ro.observe(child); observed.current.add(child); }
+    const inner = topSpacer.current?.parentElement;
+    const present = new Set<Element>();
+    for (const child of Array.from(inner?.children ?? []) as HTMLElement[]) {
       const key = child.dataset['vkey'];
-      if (key && rowHeights.set(key, child.getBoundingClientRect().height)) changed = true;
+      if (!key) continue;
+      present.add(child);
+      // Without an observer every row is measured, every time.
+      if (ro && observed.current.has(child)) continue;
+      if (ro) { ro.observe(child); observed.current.add(child); }
+      if (rowHeights.set(key, child.getBoundingClientRect().height)) changed = true;
     }
-    for (const gone of Array.from(observed.current)) {
-      if (!present.has(gone)) { ro?.unobserve(gone); observed.current.delete(gone); }
+    if (present.size !== observed.current.size) {
+      for (const gone of Array.from(observed.current)) {
+        if (!present.has(gone)) { ro?.unobserve(gone); observed.current.delete(gone); }
+      }
     }
     if (threadLineHeight === 0) {
       const line = el.querySelector<HTMLElement>('.message-thread-line');
@@ -1360,10 +1411,19 @@ export const MessageList = memo(function MessageList({
   const onScroll = (e: Event): void => {
     const el = e.currentTarget as HTMLDivElement;
     // The viewport changed size and the browser moved scrollTop to fit:
-    // the next layout pass re-places it (the bottom, or the anchor).
+    // the next layout pass re-places it (the bottom, or the anchor). The
+    // browser only ever moves it back into range (the list has no scroll
+    // anchoring: overflow-anchor: none), so a scroll anywhere else is a
+    // real one that came before the list saw the new size — the list
+    // re-renders only for its own changes, and a resize reaches it on the
+    // next frame (its ResizeObserver), after that frame's scroll events.
     if (placedSize.current !== null && placedSize.current !== sizeOf(el)) {
-      setHeightsVersion((n) => n + 1);
-      return;
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      const clamped = placedTop.current === null ? null : Math.min(Math.max(placedTop.current, 0), max);
+      if (clamped === null || Math.abs(el.scrollTop - clamped) <= 1) {
+        setHeightsVersion((n) => n + 1);
+        return;
+      }
     }
     // Our own scrollTop adjustments don't move the anchor; the user's do.
     const ours = setByUs.current !== null && Math.abs(setByUs.current - el.scrollTop) < 1;
@@ -1409,6 +1469,19 @@ export const MessageList = memo(function MessageList({
     }, 250);
   };
 
+  // The rows in the DOM this time. A message row seen for the first time
+  // since the conversation was opened, newer than that, animates in.
+  const shownRows = rows.slice(start, end);
+  for (const { key, item } of shownRows) {
+    if ((item.type === 'msg' || item.type === 'doc') && !animated.current.has(key)
+      && item.msg.timestamp > freshnessBaseline.current) freshRows.current.add(key);
+    animated.current.add(key);
+  }
+  if (freshRows.current.size > 0) {
+    const inDom = new Set(shownRows.map((r) => r.key));
+    for (const key of Array.from(freshRows.current)) if (!inDom.has(key)) freshRows.current.delete(key);
+  }
+
   return (
     <div class="chat-messages" ref={scrollRef} onScroll={onScroll}>
       <div class="messages-inner">
@@ -1444,12 +1517,8 @@ export const MessageList = memo(function MessageList({
           <div class="chat-beginning-note" role="note">{beginningNote}</div>
         )}
         <div class="vspacer" ref={topSpacer} style={{ height: `${topPad}px` }} aria-hidden="true" />
-        {rows.slice(start, end).map(({ key, item, grouped }) => {
-          let fresh = false;
-          if (item.type === 'msg' || item.type === 'doc') {
-            fresh = item.msg.timestamp > freshnessBaseline.current && !animated.current.has(key);
-          }
-          animated.current.add(key);
+        {shownRows.map(({ key, item, grouped }) => {
+          const fresh = freshRows.current.has(key);
           const ids = search && search.matchIds.size > 0 ? rowMessageIds(item) : null;
           const match = !!ids && ids.some((m) => search!.matchIds.has(m.id));
           const current = match && !!search!.currentId && ids!.some((m) => m.id === search!.currentId);
@@ -1753,11 +1822,23 @@ export function shouldGroup(prev: ChatMessage | null, curr: ChatMessage, guessed
 // (`[]\\{}|^` are nick-legal). The custom char class mirrors NICK_CHAR_RE.
 export function containsNickMention(text: string, nick: string): boolean {
   if (!nick) return false;
-  const re = new RegExp(
-    `(?:^|[^${NICK_BOUNDARY_CHARS}])${escapeRegex(nick)}(?:[^${NICK_BOUNDARY_CHARS}]|$)`,
-    'i',
-  );
-  return re.test(text);
+  return nickRegexes(nick).contains.test(text);
+}
+
+// The regexes for one nick (our own, nearly always), compiled once rather
+// than per row per render. `mentions` is global (sticky lastIndex): its
+// users reset it before a scan.
+let nickRe: { nick: string; contains: RegExp; mentions: RegExp } | null = null;
+function nickRegexes(nick: string): { contains: RegExp; mentions: RegExp } {
+  if (nickRe?.nick !== nick) {
+    const n = escapeRegex(nick);
+    nickRe = {
+      nick,
+      contains: new RegExp(`(?:^|[^${NICK_BOUNDARY_CHARS}])${n}(?:[^${NICK_BOUNDARY_CHARS}]|$)`, 'i'),
+      mentions: new RegExp(`(?<![${NICK_BOUNDARY_CHARS}])(${n})(?![${NICK_BOUNDARY_CHARS}])`, 'gi'),
+    };
+  }
+  return nickRe;
 }
 
 // Returns mixed text + <span> children, with each occurrence of myNick wrapped
@@ -1768,10 +1849,8 @@ const MENTION_FLUSH_RE = /^[:,.;!?)\]'’"]/;
 
 export function renderWithMentions(text: string, myNick: string): preact.ComponentChildren {
   if (!myNick) return text;
-  const re = new RegExp(
-    `(?<![${NICK_BOUNDARY_CHARS}])(${escapeRegex(myNick)})(?![${NICK_BOUNDARY_CHARS}])`,
-    'gi',
-  );
+  const re = nickRegexes(myNick).mentions;
+  re.lastIndex = 0;
   const out: preact.ComponentChildren[] = [];
   let last = 0;
   let m: RegExpExecArray | null;
@@ -1886,9 +1965,44 @@ export function renderMessageBody(
   myNick: string,
   members: { nick: string }[],
 ): preact.ComponentChildren {
-  const tokens = tokenizeMarkdown(stripIrcFormatting(text));
-  return tokens.map((t, i) => renderMdToken(t, myNick, members, i));
+  return tokensOf(text).map((t, i) => renderMdToken(t, myNick, members, i));
 }
+
+// A line's markdown tokens, by its text: the same line is tokenized once,
+// not on every render of its row (a reaction, a new avatar, a row
+// re-mounted as the list scrolls). Bounded: the oldest go first.
+const TOKEN_CACHE_MAX = 2000;
+const tokenCache = new Map<string, MdToken[]>();
+function tokensOf(text: string): MdToken[] {
+  let tokens = tokenCache.get(text);
+  if (tokens) return tokens;
+  tokens = tokenizeMarkdown(stripIrcFormatting(text));
+  if (tokenCache.size >= TOKEN_CACHE_MAX) tokenCache.delete(tokenCache.keys().next().value!);
+  tokenCache.set(text, tokens);
+  return tokens;
+}
+
+// lower(nick) → the nick as the member list spells it, built once per member
+// list (the list is replaced, never changed, when someone joins or leaves).
+const memberLookups = new WeakMap<readonly { nick: string }[], Map<string, string>>();
+function memberLookup(members: readonly { nick: string }[]): Map<string, string> {
+  let map = memberLookups.get(members);
+  if (!map) {
+    map = new Map(members.map((m) => [m.nick.toLowerCase(), m.nick]));
+    memberLookups.set(members, map);
+  }
+  return map;
+}
+
+// Group 1: optional @ + nick chars (catches both "@alice" and bare "alice").
+// Group 2: #channel / &channel.
+// We require a word boundary before the match so substrings inside other
+// words don't get colored (e.g., "scalice" should not highlight "alice").
+// Global: reset lastIndex before each scan (renderRichText).
+const RICH_TOKEN_RE = new RegExp(
+  `(?<![${NICK_BOUNDARY_CHARS}])(@?[A-Za-z0-9_\\-\\[\\]\\\\{}|^\`]+)|(?<![${NICK_BOUNDARY_CHARS}])([#&][A-Za-z0-9_\\-\\[\\]\\\\{}|^\`]+)`,
+  'g',
+);
 
 export function renderMdToken(
   t: MdToken,
@@ -1957,19 +2071,13 @@ export function renderRichText(
 ): preact.ComponentChildren {
   if (!text) return text;
   // lower(nick) → the nick as the member list spells it.
-  const memberSet = new Map(members.map((m) => [m.nick.toLowerCase(), m.nick]));
+  const memberSet = memberLookup(members);
   const out: preact.ComponentChildren[] = [];
   let last = 0;
   let key = 0;
-
-  // Group 1: optional @ + nick chars (catches both "@alice" and bare "alice").
-  // Group 2: #channel / &channel.
-  // We require a word boundary before the match so substrings inside other
-  // words don't get colored (e.g., "scalice" should not highlight "alice").
-  const tokenRe = new RegExp(
-    `(?<![${NICK_BOUNDARY_CHARS}])(@?[A-Za-z0-9_\\-\\[\\]\\\\{}|^\`]+)|(?<![${NICK_BOUNDARY_CHARS}])([#&][A-Za-z0-9_\\-\\[\\]\\\\{}|^\`]+)`,
-    'g',
-  );
+  // A fresh scan (renderWithMentions, called in the loop, has its own regex).
+  const tokenRe = RICH_TOKEN_RE;
+  tokenRe.lastIndex = 0;
 
   let m: RegExpExecArray | null;
   while ((m = tokenRe.exec(text)) !== null) {

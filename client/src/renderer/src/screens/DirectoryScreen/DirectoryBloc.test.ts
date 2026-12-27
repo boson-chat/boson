@@ -2397,8 +2397,9 @@ describe('DirectoryBloc', () => {
         await flushPromises(2);
         vi.advanceTimersByTime(3_000);
         expect(fresh.joinCalls).toEqual([]);
-        // …and once its JOINs go quiet, joins only what is missing.
-        vi.advanceTimersByTime(1_000);
+        // …and once its JOINs go quiet, joins only what is missing. (The
+        // JOIN reaches subscribers on the next frame: at most 100ms later.)
+        vi.advanceTimersByTime(1_100);
         expect(fresh.joinCalls).toEqual(['#random']);
       } finally {
         vi.useRealTimers();
