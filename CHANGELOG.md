@@ -1,3 +1,9 @@
+## [0.111.3](https://github.com/boson-chat/boson/compare/v0.111.2...v0.111.3) (2026-12-27)
+
+### Performance
+
+* keep audio setup and storage off the UI hot path ([#193](https://github.com/boson-chat/boson/issues/193)) ([c804877](https://github.com/boson-chat/boson/commit/c80487777ea8f49d39b479240bc1b2f52e013dbb)), closes [#members](https://github.com/boson-chat/boson/issues/members)
+
 ## [0.111.2](https://github.com/boson-chat/boson/compare/v0.111.1...v0.111.2) (2026-12-27)
 
 ### Bug Fixes
