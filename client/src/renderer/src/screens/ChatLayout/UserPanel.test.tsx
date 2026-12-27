@@ -284,3 +284,58 @@ describe('UserPanel outside channels', () => {
     expect(screen.getByText('Loading members…')).toBeTruthy();
   });
 });
+
+describe('UserPanel in a big channel', () => {
+  const big = (n: number): ChatMember[] => Array.from({ length: n }, (_, i) => makeMember({
+    nick: `user${String(i).padStart(4, '0')}`,
+    prefix: i < 5 ? '@' : i < 40 ? '+' : '',
+  }));
+  const names = (): string[] => Array.from(document.querySelectorAll('.user-panel-name')).map((n) => n.textContent ?? '');
+  const spacers = (): number => Array.from(document.querySelectorAll<HTMLElement>('.user-panel-spacer'))
+    .reduce((sum, s) => sum + parseFloat(s.style.height), 0);
+
+  it('renders a window of rows, not all thousand, with spacers for the rest', () => {
+    render(<UserPanel channel={makeChannel({ members: big(1000) })} />);
+    const rows = document.querySelectorAll('.user-panel-item');
+    expect(rows.length).toBeGreaterThan(10);
+    expect(rows.length).toBeLessThan(100);
+    expect(screen.getByText('Members — 1000')).toBeTruthy();
+    // The groups start at the top: the ops' header, then the ops A→Z.
+    expect(document.querySelector('.user-panel-group-header')!.textContent).toBe('Operators — 5');
+    expect(names().slice(0, 5)).toEqual(['user0000', 'user0001', 'user0002', 'user0003', 'user0004']);
+    // Below the window, a spacer stands in for the remaining rows.
+    expect(spacers()).toBeGreaterThan(900 * 30);
+  });
+
+  it('scrolling brings the rows there into the DOM (and drops the ones at the top)', () => {
+    render(<UserPanel channel={makeChannel({ members: big(1000) })} />);
+    const list = document.querySelector<HTMLElement>('.user-panel-list')!;
+    list.scrollTop = 500 * 32;
+    fireEvent.scroll(list);
+    const shown = names();
+    expect(shown).not.toContain('user0000');
+    expect(shown.some((n) => n >= 'user0480' && n <= 'user0520')).toBe(true);
+    expect(shown.length).toBeLessThan(100);
+    // The later groups' headers are rows of their own (here off screen).
+    expect(Array.from(document.querySelectorAll('.user-panel-group-header')).map((h) => h.textContent)).toEqual([]);
+  });
+
+  it('a member joining, leaving or getting voice updates the list and the counts', () => {
+    const members = big(1000);
+    const { rerender } = render(<UserPanel channel={makeChannel({ members })} />);
+    // The same members, a new channel object (every snapshot): nothing changes.
+    rerender(<UserPanel channel={makeChannel({ members, unread: 3 })} />);
+    expect(document.querySelector('.user-panel-group-header')!.textContent).toBe('Operators — 5');
+    // user0000 loses op, aaa joins as op.
+    const next = [makeMember({ nick: 'aaa', prefix: '@' }), { ...members[0]!, prefix: '' as const }, ...members.slice(1)];
+    rerender(<UserPanel channel={makeChannel({ members: next })} />);
+    expect(screen.getByText('Members — 1001')).toBeTruthy();
+    expect(document.querySelector('.user-panel-group-header')!.textContent).toBe('Operators — 5');
+    expect(names().slice(0, 5)).toEqual(['aaa', 'user0001', 'user0002', 'user0003', 'user0004']);
+    // Away: the row's presence follows.
+    const away = next.map((m) => (m.nick === 'aaa' ? { ...m, awayMessage: 'lunch' } : m));
+    rerender(<UserPanel channel={makeChannel({ members: away })} />);
+    const row = Array.from(document.querySelectorAll('.user-panel-item')).find((r) => r.textContent?.includes('aaa'))!;
+    expect(row.className).toContain('user-panel-item-away');
+  });
+});

@@ -3386,15 +3386,6 @@ export class ChatService {
     };
   }
 
-  // The member record for nick in any channel (first found).
-  private anyMember(nick: string): ChatMember | undefined {
-    for (const ch of this.channels.values()) {
-      const m = ch.members.find((x) => x.nick === nick);
-      if (m) return m;
-    }
-    return undefined;
-  }
-
   // Observation -------------------------------------------------------------
 
   getState(): ChatState {
@@ -4001,7 +3992,7 @@ export class ChatService {
         } else {
           const ch = this.channels.get(key);
           const member = ch?.members.find((m) => m.nick === e.From);
-          if (ch) ch.members = ch.members.filter((m) => m.nick !== e.From);
+          if (ch && member) ch.members = ch.members.filter((m) => m.nick !== e.From);
           this.seen.note(e.From, { user: e.User || member?.user, host: e.Host || member?.hostname, channel: e.Target });
           this.appendMessage(e.Target, {
             id: this.id(),
@@ -4116,35 +4107,38 @@ export class ChatService {
         // message if the quitting nick was in that channel's member
         // list. Always remove them from member lists either way (a
         // stale presence would be worse than a missed system message).
+        //
+        // Only the channels they were in are touched: in a big network
+        // a QUIT storm (a netsplit) is hundreds of these, and copying every
+        // channel's member list for each one froze the UI.
         {
-          const member = this.anyMember(e.From);
-          this.seen.note(e.From, { user: e.User || member?.user, host: e.Host || member?.hostname });
-        }
-        this.nickFreed(e.From);
-        this.channels.forEach((c) => {
-          const member = c.members.find((m) => m.nick === e.From);
-          c.members = c.members.filter((m) => m.nick !== e.From);
-          if (!member) return;
-          const quitMsg: ChatMessage = {
-            id: this.id(),
-            kind: 'quit',
-            from: e.From,
-            text: `${e.From} quit${e.Message ? ` (${e.Message})` : ''}`,
-            timestamp: Date.now(),
-            ...this.eventIdentity(e),
-            ...this.lineIdentity(e, member),
-          };
-          c.messages.value = [...c.messages.peek(), quitMsg];
-          // Mirror QUIT into persistence too — historically the only kind of
-          // message that bypassed appendMessage(). Keeps cross-channel quits
-          // intact across restart. Skipped on bouncer connections.
-          if (this.persistMessages && this.persistence) {
-            const { history, scope } = this.persistence;
-            void history
-              .append({ userId: scope.userId, serverId: scope.serverId, channel: c.name }, quitMsg)
-              .catch(() => {});
+          const hits: { ch: InternalChannel; member: ChatMember }[] = [];
+          for (const c of this.channels.values()) {
+            const member = c.members.find((m) => m.nick === e.From);
+            if (member) hits.push({ ch: c, member });
           }
-        });
+          const first = hits[0]?.member;
+          this.seen.note(e.From, { user: e.User || first?.user, host: e.Host || first?.hostname });
+          this.nickFreed(e.From);
+          for (const { ch: c, member } of hits) {
+            c.members = c.members.filter((m) => m.nick !== e.From);
+            const key = this.channelKey(c.name);
+            const quitMsg: ChatMessage = {
+              id: this.id(),
+              kind: 'quit',
+              from: e.From,
+              text: `${e.From} quit${e.Message ? ` (${e.Message})` : ''}`,
+              timestamp: Date.now(),
+              ...this.eventIdentity(e),
+              ...this.lineIdentity(e, member),
+            };
+            // Within the in-memory cap, as appendMessage keeps every other line.
+            c.messages.value = this.capMessages(key, [...c.messages.peek(), quitMsg], true);
+            // Mirror QUIT into persistence too, under the channel's key as
+            // every other line is. Skipped on bouncer connections.
+            this.persistLine(key, quitMsg);
+          }
+        }
         this.emit();
         break;
       case 'NICK': {
@@ -4155,9 +4149,11 @@ export class ChatService {
           this.seen.rename(e.From, newNick);
           if (e.Host) this.seen.note(newNick, { user: e.User, host: e.Host });
         }
-        this.channels.forEach((c) => {
+        // Only the channels they're in get a new member list.
+        for (const c of this.channels.values()) {
+          if (!c.members.some((m) => m.nick === e.From)) continue;
           c.members = c.members.map((m) => (m.nick === e.From ? { ...m, nick: newNick } : m));
-        });
+        }
         if (e.From === this.myNick) {
           const hadWanted = this.hasWantedNick();
           this.myNick = newNick;

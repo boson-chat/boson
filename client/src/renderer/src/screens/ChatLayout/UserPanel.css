@@ -28,6 +28,7 @@
 }
 
 .user-panel-list {
+  position: relative; /* the rows' offsetTop is from here */
   flex: 1;
   overflow-y: auto;
   /* Hover cards extend LEFT of the panel — let them escape the list's
@@ -56,17 +57,22 @@
   color: var(--fg-3);
 }
 
-.user-panel-group {
+/* The member rows: only those around the viewport are in the DOM, the
+   spacers stand in for the rest (UserPanel.tsx). Every row of a kind has
+   the same height (measured off a rendered one): single-line members,
+   single-line headers, a group's gap part of its header. */
+.user-panel-rows {
   display: flex;
   flex-direction: column;
 }
-
-.user-panel-group + .user-panel-group {
-  margin-top: var(--space-3);
-}
+.user-panel-spacer { flex: none; }
 
 .user-panel-group-header {
+  flex: none;
   padding: var(--space-2) var(--space-4) var(--space-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--muted);
@@ -74,10 +80,12 @@
   letter-spacing: 0.08em;
   font-weight: 600;
 }
+/* The gap between groups (was a margin: part of the row's height now). */
+.user-panel-group-header-gap { padding-top: calc(var(--space-2) + var(--space-3)); }
 
 /* Member rows are ListRow nav entries; here only the role colours and the
    away dim. */
-.user-panel-item { position: relative; }
+.user-panel-item { position: relative; flex: none; }
 
 /* Member avatar now rendered by the shared <Avatar> component
    (shared/Avatar) — see modules/chat/nick-color.ts for the fallback hue. */
