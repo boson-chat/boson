@@ -1,3 +1,9 @@
+## [0.111.5](https://github.com/boson-chat/boson/compare/v0.111.4...v0.111.5) (2026-12-27)
+
+### Performance
+
+* **members:** virtualise the member list and make churn cheap ([#194](https://github.com/boson-chat/boson/issues/194)) ([60dfce4](https://github.com/boson-chat/boson/commit/60dfce43e4d60b7bbaae0a119b43c5e38eb61e0d))
+
 ## [0.111.4](https://github.com/boson-chat/boson/compare/v0.111.3...v0.111.4) (2026-12-27)
 
 ### Performance
