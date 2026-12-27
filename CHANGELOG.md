@@ -1,3 +1,9 @@
+## [0.111.4](https://github.com/boson-chat/boson/compare/v0.111.3...v0.111.4) (2026-12-27)
+
+### Performance
+
+* **chat:** render only what a new message changed ([#195](https://github.com/boson-chat/boson/issues/195)) ([1615285](https://github.com/boson-chat/boson/commit/16152856ac3af1c30a5585146cb181e4eef0af1c))
+
 ## [0.111.3](https://github.com/boson-chat/boson/compare/v0.111.2...v0.111.3) (2026-12-27)
 
 ### Performance
