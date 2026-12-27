@@ -118,6 +118,7 @@ import type {
 import { prefixRank, banMask } from './channel-ops';
 import { WHOIS_REPLIES, WHOIS_ONLY_WHILE_LOADING, applyWhoisReply } from './whois';
 import { SeenStore, seenMask, type SeenRecord } from '../seen/seen.store';
+import { onNextFrame } from '../../shared/next-frame';
 
 // IRC can't carry an empty line, so a blank line inside a multi-line paste
 // goes out as a single space: other clients show an empty line, and Boson
@@ -1266,14 +1267,15 @@ export class ChatService {
 
   // Update a member's host/account across every channel they're in (from
   // ACCOUNT / CHGHOST / account-tag). Emits only on a real change.
-  private updateMemberField(nick: string, patch: Pick<Partial<ChatMember>, 'user' | 'hostname' | 'account' | 'realname'>): void {
+  private updateMemberField(nick: string, patch: Pick<Partial<ChatMember>, 'user' | 'hostname' | 'account' | 'realname' | 'awayMessage'>): void {
     let changed = false;
     for (const ch of this.channels.values()) {
       const idx = ch.members.findIndex((m) => m.nick === nick);
       if (idx < 0) continue;
       const cur = ch.members[idx]!;
       const next = { ...cur, ...patch };
-      if (next.hostname !== cur.hostname || next.account !== cur.account || next.user !== cur.user || next.realname !== cur.realname) {
+      if (next.hostname !== cur.hostname || next.account !== cur.account || next.user !== cur.user || next.realname !== cur.realname
+        || next.awayMessage !== cur.awayMessage) {
         ch.members = ch.members.map((m, i) => (i === idx ? next : m));
         changed = true;
       }
@@ -3396,31 +3398,55 @@ export class ChatService {
   // Observation -------------------------------------------------------------
 
   getState(): ChatState {
+    // Snapshots keep their identity while nothing in them changed: a channel
+    // that didn't change is the same object as in the last state, and so is
+    // the channel list when no channel changed (see snapshotOf). Memoised
+    // consumers (the conversation's rows, the member list) can then compare
+    // by reference instead of re-rendering on every emit.
+    let same = this.lastChannels !== null && this.lastChannels.length === this.channels.size;
+    const channels: ChatChannel[] = [];
+    let i = 0;
+    for (const c of this.channels.values()) {
+      const snap = this.snapshotOf(c);
+      if (same && this.lastChannels![i] !== snap) same = false;
+      channels.push(snap);
+      i++;
+    }
+    if (!same) this.lastChannels = channels;
     return {
-      channels: Array.from(this.channels.values()).map((c) => ({
-        ...c,
-        // By reference (peek = no subscribe). NOT a clone: this is the hot path
-        // that used to allocate an array per channel on every emit and thrash
-        // the GC. Safe to share because every write reassigns the signal value
-        // immutably (appendMessage included), so a retained snapshot's array is
-        // never mutated underneath it.
-        messages: c.messages.peek(),
-      })),
+      channels: this.lastChannels!,
       activeChannel: this.activeChannel,
       // Hand back a fresh shallow copy so subscribers that retain old
       // snapshots don't see the buffer mutate underneath them when the next
       // event lands.
       serverLog: this.serverLog.slice(),
-      serverInfo: { ...this.serverInfo },
-      channelDirectory: {
-        status: this.channelDirectory.status,
-        entries: this.channelDirectory.entries.slice(),
-        updatedAt: this.channelDirectory.updatedAt,
-      },
+      // Both are only ever replaced, never changed in place: by reference.
+      serverInfo: this.serverInfo,
+      channelDirectory: this.channelDirectory,
       myNick: this.myNick,
       myOper: this.myOper,
       servicesFramework: this.servicesFramework,
     };
+  }
+
+  // The last getState()'s channel list, and each channel's last snapshot.
+  private lastChannels: ChatChannel[] | null = null;
+  private readonly channelSnapshots = new WeakMap<InternalChannel, ChatChannel>();
+
+  // A channel's public snapshot: the last one while none of its fields
+  // changed, else a new one. Channel fields are only ever reassigned
+  // (members, typing, history … get new values, never edits in place), so
+  // comparing each field by reference finds any change — without a dirty
+  // flag at each of the many places that change a channel. Messages are
+  // shared by reference (peek = no subscribe): every write reassigns the
+  // signal's array, so a retained snapshot's array never changes under it.
+  private snapshotOf(c: InternalChannel): ChatChannel {
+    const messages = c.messages.peek();
+    const prev = this.channelSnapshots.get(c);
+    if (prev && prev.messages === messages && sameFields(prev, c)) return prev;
+    const next: ChatChannel = { ...c, messages };
+    this.channelSnapshots.set(c, next);
+    return next;
   }
 
   // The live message signal for a channel (or null if no such channel). The
@@ -4237,15 +4263,9 @@ export class ChatService {
         // nick across every channel we share with them.
         if (!e.From) return;
         const message = e.Message ?? '';
-        let touched = false;
-        for (const ch of this.channels.values()) {
-          for (const m of ch.members) {
-            if (m.nick !== e.From) continue;
-            m.awayMessage = message === '' ? null : message;
-            touched = true;
-          }
-        }
-        if (touched) this.emit();
+        // A new member record (not an edit in place): channel snapshots are
+        // compared by reference (getState).
+        this.updateMemberField(e.From, { awayMessage: message === '' ? null : message });
         break;
       }
       case '301': {
@@ -4254,15 +4274,7 @@ export class ChatService {
         const args = e.Args ?? [];
         const nick = args[0];
         if (!nick) return;
-        let touched = false;
-        for (const ch of this.channels.values()) {
-          for (const m of ch.members) {
-            if (m.nick !== nick) continue;
-            m.awayMessage = e.Message ?? '';
-            touched = true;
-          }
-        }
-        if (touched) this.emit();
+        this.updateMemberField(nick, { awayMessage: e.Message ?? '' });
         break;
       }
       case '352': {
@@ -5615,17 +5627,19 @@ export class ChatService {
 
   // Bump lastActiveAt for `nick` across every channel they're tracked in.
   // Member data is denormalized per-channel; one event updates them all.
+  //
+  // In place, on purpose: this runs for every line anyone says, and a new
+  // member (and a new members array, and a new channel snapshot) per line
+  // re-rendered everything that shows the member list or reads members —
+  // the whole conversation during a flood. lastActiveAt is only read when a
+  // profile card is drawn ("Last spoke 3s ago"), which reads it fresh. No
+  // emit either: the line that made them active emits.
   private touchMemberActivity(nick: string, when: number): void {
     if (!nick) return;
-    let changed = false;
-    this.channels.forEach((c) => {
-      c.members = c.members.map((m) => {
-        if (m.nick !== nick) return m;
-        changed = true;
-        return { ...m, lastActiveAt: when };
-      });
-    });
-    if (changed) this.emit();
+    for (const c of this.channels.values()) {
+      const m = c.members.find((x) => x.nick === nick);
+      if (m) m.lastActiveAt = when;
+    }
   }
 
   // Push one entry into the rolling server log, evicting oldest entries to
@@ -5650,22 +5664,22 @@ export class ChatService {
 
   // Coalesce listener notifications. emit() is called on EVERY engine event
   // (appendServerLog emits unconditionally, plus the per-kind branches), and
-  // each notification runs getState() — which deep-clones every channel's
-  // message array. A burst of events (a WHO/NAMES flood across several
-  // connections, a bouncer buffer replay) would otherwise clone + re-render
-  // once PER event, allocating faster than V8's GC can reclaim — Mark-Compact
-  // thrashes and the heap climbs to OOM. Batching to a single notify per
-  // microtask collapses any synchronous burst into one clone + render.
+  // each notification re-renders the layout. A burst of events (a WHO/NAMES
+  // flood across several connections, a bouncer buffer replay, a busy
+  // channel) would otherwise notify + re-render once PER event.
   //
-  // We coalesce on a macrotask (setTimeout 0), NOT a microtask: each engine
-  // event arrives as its own task (one WebSocket 'message' → one handleEvent),
-  // and microtasks drain between tasks — so a microtask flush would still fire
-  // once per event. A macrotask flush queues behind the already-pending event
-  // tasks, so an entire burst drains into ONE clone + render.
+  // We coalesce to the next animation frame (onNextFrame), NOT a microtask
+  // or a 0ms timeout: each engine event arrives as its own task (one
+  // WebSocket 'message' → one handleEvent), and both of those fire between
+  // tasks — once per WebSocket frame in a steady stream. A frame collapses
+  // every event that came in since the last one into ONE notify + render,
+  // however many there were (a main thread that falls behind catches up
+  // instead of rendering each line it's behind by). A hidden page gets no
+  // frames: there it falls back to a timeout, so state still advances.
   //
   // getState() stays synchronous and reads live state, so callers/tests that
   // read it directly after mutating are unaffected — only the subscriber
-  // notification (the expensive clone + Preact re-render) is deferred.
+  // notification (the Preact re-render) is deferred.
   private emitScheduled = false;
   private emit(): void {
     // Every change passes here: a cheap check for a change of the
@@ -5673,14 +5687,14 @@ export class ChatService {
     this.syncVisible();
     if (this.emitScheduled) return;
     this.emitScheduled = true;
-    setTimeout(() => {
+    onNextFrame(() => {
       this.emitScheduled = false;
       if (this.listeners.size === 0) return;
       const state = this.getState();
       this.listeners.forEach((fn) => {
         try { fn(state); } catch { /* isolate a bad subscriber */ }
       });
-    }, 0);
+    });
   }
 
   private id(): string {
@@ -5693,6 +5707,20 @@ export class ChatService {
 // ids from a previous session in the same channel.
 function makeIdSalt(): string {
   return Math.random().toString(36).slice(2, 8);
+}
+
+// Whether a channel snapshot still has every field of the live record (by
+// reference), and no field the record has lost. `messages` is compared by
+// the caller (the record holds the signal, the snapshot its value).
+function sameFields(snap: ChatChannel, c: InternalChannel): boolean {
+  let n = 0;
+  for (const k in c) {
+    n++;
+    if (k === 'messages') continue;
+    if ((snap as unknown as Record<string, unknown>)[k] !== (c as unknown as Record<string, unknown>)[k]) return false;
+  }
+  for (const _ in snap) n--;
+  return n === 0;
 }
 
 // Timestamp for a message, preferring the IRCv3 server-time tag (`@time=`,

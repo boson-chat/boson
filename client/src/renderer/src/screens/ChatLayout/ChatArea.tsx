@@ -287,6 +287,17 @@ export function ChatArea({
     [messagesSignal, channel?.messages],
   );
 
+  // Load-older for this conversation: the same function while it's open
+  // (the memoised message list takes it).
+  const onLoadOlderRef = useRef(onLoadOlder);
+  onLoadOlderRef.current = onLoadOlder;
+  const channelName = channel?.name;
+  const loadOlder = useMemo(
+    () => (onLoadOlder && channelName !== undefined ? () => onLoadOlderRef.current?.(channelName) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read through the ref
+    [!!onLoadOlder, channelName],
+  );
+
   // Mention puts `@nick ` at the front of the input and focuses it, keeping
   // whatever was already typed.
   const rowNickActions = useMemo<NickActions | undefined>(() => {
@@ -688,7 +699,7 @@ export function ChatArea({
           nickActions={rowNickActions}
           channelName={channel.name}
           avatarFor={avatarFor}
-          onLoadOlder={onLoadOlder ? () => onLoadOlder(channel.name) : undefined}
+          onLoadOlder={loadOlder}
           onViewport={onViewport}
           historySupported={!!onLoadOlder && !!serverInfo?.scrollbackAvailable}
           historyLoading={channel.history?.loading}

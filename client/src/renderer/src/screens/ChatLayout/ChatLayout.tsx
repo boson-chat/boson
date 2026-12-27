@@ -1,5 +1,5 @@
 import { NetworkAccountBar, useFederatedIdentity } from '../NetworkSignIn/NetworkAccountBar';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { ChatService, ChatState } from '../../modules/chat';
 import { banMask, OP } from '../../modules/chat';
@@ -308,19 +308,26 @@ export function ChatLayout({
   // Signed in here with an account of another Boson server: your own
   // profile card says where it's from.
   const myHome = useFederatedIdentity(serverHost)?.homeDomain;
+  // The open conversation's members, read when an action runs: the actions
+  // keep their identity while the list changes (and the conversation's
+  // snapshot does with every new line), so the memoised rows they're handed
+  // to don't all re-render for each line.
+  const openName = active?.name ?? null;
+  const activeMembers = useRef(active?.members ?? []);
+  activeMembers.current = active?.members ?? [];
   const nickActions = useMemo(() => {
     // `typeof` guard keeps hand-rolled test fakes (no op methods) working —
     // they just get the base menu (copy / DM / mention).
-    const ops: ChannelOpActions | undefined = isChannel && active && typeof chat.myRank === 'function' ? {
+    const ops: ChannelOpActions | undefined = isChannel && openName && typeof chat.myRank === 'function' ? {
       myRank: myRankHere,
-      prefixOf: (n: string) => active.members.find((m) => m.nick === n)?.prefix ?? '',
+      prefixOf: (n: string) => activeMembers.current.find((m) => m.nick === n)?.prefix ?? '',
       supportsOwnerAdmin,
-      op: (n: string, on: boolean) => chat.setMemberMode(active.name, n, on ? '+o' : '-o'),
-      halfop: (n: string, on: boolean) => chat.setMemberMode(active.name, n, on ? '+h' : '-h'),
-      voice: (n: string, on: boolean) => chat.setMemberMode(active.name, n, on ? '+v' : '-v'),
-      admin: (n: string, on: boolean) => chat.setMemberMode(active.name, n, on ? '+a' : '-a'),
-      owner: (n: string, on: boolean) => chat.setMemberMode(active.name, n, on ? '+q' : '-q'),
-      ban: (n: string) => chat.ban(active.name, banMask(n, active.members.find((m) => m.nick === n)?.hostname)),
+      op: (n: string, on: boolean) => chat.setMemberMode(openName, n, on ? '+o' : '-o'),
+      halfop: (n: string, on: boolean) => chat.setMemberMode(openName, n, on ? '+h' : '-h'),
+      voice: (n: string, on: boolean) => chat.setMemberMode(openName, n, on ? '+v' : '-v'),
+      admin: (n: string, on: boolean) => chat.setMemberMode(openName, n, on ? '+a' : '-a'),
+      owner: (n: string, on: boolean) => chat.setMemberMode(openName, n, on ? '+q' : '-q'),
+      ban: (n: string) => chat.ban(openName, banMask(n, activeMembers.current.find((m) => m.nick === n)?.hostname)),
       kick: (n: string) => { setKickReason(''); setKickTarget({ nick: n, ban: false }); },
       kickBan: (n: string) => { setKickReason(''); setKickTarget({ nick: n, ban: true }); },
     } : undefined;
@@ -331,15 +338,25 @@ export function ChatLayout({
       seen: (n: string) => chat.seen?.get(n),
       home: (n: string) => (myHome && state.myNick && n.toLowerCase() === state.myNick.toLowerCase() ? myHome : undefined),
     } : undefined;
-    const message = active ? messageActionsFor(chat, active.name, {
+    const message = openName ? messageActionsFor(chat, openName, {
       reactions: reactCaps, redaction: redactCap, myNick: state.myNick, myAccount, myRank: myRankHere, isChannel,
     }) : undefined;
     return { onSendMessage: (nick: string) => chat.openDM(nick), ops, profiles, message };
-  }, [chat, active, isChannel, supportsOwnerAdmin, myRankHere, reactCaps, redactCap, state.myNick, myAccount, myHome]);
+  }, [chat, openName, isChannel, supportsOwnerAdmin, myRankHere, reactCaps, redactCap, state.myNick, myAccount, myHome]);
 
   // Resolves a nick → profile-image URL for Boson members on this server
   // (own avatar + presence matches), shared by the chat stream + member list.
   const avatarFor = useAvatarFor(activeServerId ?? null);
+  // Stable (the memoised message list takes it).
+  const onViewport = useCallback((name: string, atBottom: boolean) => chat.setViewport?.(name, atBottom), [chat]);
+  // Autocomplete's channel names: again only when a channel comes or goes
+  // or the directory changes, not with every line.
+  const channelNames = state.channels.map((c) => c.name).join('\n');
+  const knownChannels = useMemo(
+    () => mergeKnownChannels(state.channels, state.channelDirectory.entries),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- channelNames stands for state.channels
+    [channelNames, state.channelDirectory.entries],
+  );
 
   // The full-page search (header Search, Ctrl/Cmd+F): over the conversation
   // (on desktop the member list makes way for its Context panel). A result
@@ -410,6 +427,8 @@ export function ChatLayout({
   useEffect(() => { if (mid && !midPanel) setThread(null); }, [mid, midPanel]);
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
+  // Stable for the memoised message rows.
+  const onOpenThread = useCallback((rootId: string) => openThreadRef.current(rootId), []);
   // A notification of a reply (thread-nav.ts): once its conversation is the
   // active one and the message is loaded, open the thread it's in.
   const threadIntent = pendingThread.value;
@@ -671,7 +690,7 @@ export function ChatLayout({
           // Channels available for `#name` autocomplete / `/join` Tab-complete:
           // joined channels first (most relevant), then anything the server
           // advertised via LIST. De-duped, lowercase comparison.
-          knownChannels={mergeKnownChannels(state.channels, state.channelDirectory.entries)}
+          knownChannels={knownChannels}
           bannerError={bannerError}
           onDismissBanner={() => layoutBloc.dismissBanner()}
           onSend={(msg, opts) => (opts ? chat.input(msg, opts) : chat.input(msg))}
@@ -701,7 +720,7 @@ export function ChatLayout({
           nickActions={nickActions}
           avatarFor={avatarFor}
           onLoadOlder={(name) => chat.loadOlderHistory(name)}
-          onViewport={(name, atBottom) => chat.setViewport?.(name, atBottom)}
+          onViewport={onViewport}
           // Live per-channel message signal for fine-grained re-renders. Guard
           // with typeof so hand-rolled test fakes (no messagesSignal) fall back
           // to rendering channel.messages from the snapshot.
@@ -741,7 +760,7 @@ export function ChatLayout({
           searchJump={searchJump}
           onBackToResults={() => { setSearchRestoring(true); setSearchOpen(true); }}
           onDismissSearchJump={() => setSearchJump(null)}
-          onOpenThread={openThread}
+          onOpenThread={onOpenThread}
           threadJump={threadJump}
         />
   );
@@ -753,7 +772,7 @@ export function ChatLayout({
           channelName={active.name}
           myNick={selfNick}
           members={active.members}
-          knownChannels={mergeKnownChannels(state.channels, state.channelDirectory.entries)}
+          knownChannels={knownChannels}
           avatarFor={avatarFor}
           nickActions={nickActions}
           replyContext={replyContext}
