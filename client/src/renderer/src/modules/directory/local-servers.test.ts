@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   addLocalServer,
   loadLocalServers,
+  localServersSnapshot,
   removeLocalServer,
   asDirectoryServer,
   mergeWithLocal,
@@ -85,5 +86,42 @@ describe('local-servers', () => {
       const merged = mergeWithLocal([backend], [local]);
       expect(merged.map((s) => s.id)).toEqual(['b1', local.id]);
     });
+  });
+});
+
+describe('local-servers snapshot (cached)', () => {
+  beforeEach(() => { localStorage.removeItem(STORAGE_KEY); });
+
+  it('is the same array while the stored list is unchanged, parsed once', () => {
+    addLocalServer({ name: 'a', hostname: 'irc.a', port: 6697, tls: true });
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const first = localServersSnapshot();
+      expect(localServersSnapshot()).toBe(first);
+      expect(localServersSnapshot()).toBe(first);
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('changes with the stored list, whoever wrote it', () => {
+    const a = addLocalServer({ name: 'a', hostname: 'irc.a', port: 6697, tls: true });
+    const first = localServersSnapshot();
+    addLocalServer({ name: 'b', hostname: 'irc.b', port: 6697, tls: true });
+    expect(localServersSnapshot()).not.toBe(first);
+    expect(localServersSnapshot()).toHaveLength(2);
+    removeLocalServer(a.id);
+    expect(localServersSnapshot().map((s) => s.name)).toEqual(['b']);
+    localStorage.removeItem(STORAGE_KEY); // sign-out's wipe
+    expect(localServersSnapshot()).toEqual([]);
+  });
+
+  it('loadLocalServers hands out copies to change', () => {
+    addLocalServer({ name: 'a', hostname: 'irc.a', port: 6697, tls: true });
+    const mine = loadLocalServers();
+    mine[0]!.name = 'changed';
+    mine.push({ ...mine[0]!, id: 'local-x' });
+    expect(loadLocalServers()).toEqual([expect.objectContaining({ name: 'a' })]);
   });
 });

@@ -21,6 +21,7 @@ import {
 } from './notifications.store';
 import { getNotificationFeed } from '../notifications/feed';
 import { chime } from '../notifications/chime';
+import { armAudio } from '../notifications/audio';
 import { getWindowBridge, type WindowAttention } from '../../shared/window-controls';
 
 export type NotifyKind = 'mention' | 'dm' | 'message';
@@ -134,6 +135,9 @@ export class Notifier {
     if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
       try { void Notification.requestPermission(); } catch { /* ignore */ }
     }
+    // The chime's AudioContext is made after the first click or key press,
+    // from an idle callback, so a message never pays for it (audio.ts).
+    armAudio();
   }
 
   // Re-read the native window state (no-op without a native bridge). A

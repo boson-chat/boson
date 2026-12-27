@@ -26,6 +26,7 @@ import { SessionStore, withLocalCursor, applyChannelOrder, channelKey, mergeChan
 import {
   addLocalServer,
   loadLocalServers,
+  localServersSnapshot,
   mergeWithLocal,
   removeLocalServer,
   type LocalServer,
@@ -1570,7 +1571,7 @@ export class DirectoryBloc {
   // setting up, so restore and reconnects would otherwise shuffle the rail.
   // Servers not in the saved list (yet) follow, in the order they came up.
   private snapshotConnections(): ReadonlyArray<DirectoryConnection> {
-    const saved = this.sessionStore.load()?.servers ?? [];
+    const saved = this.sessionStore.peek()?.servers ?? [];
     const rank = new Map(saved.map((s, i) => [s.server.id, i]));
     const ordered = Array.from(this.connections.values())
       .map((c, i) => ({ c, key: rank.get(c.serverId) ?? saved.length + i }))
@@ -1600,22 +1601,34 @@ export class DirectoryBloc {
     return this.connections.has(this.activeServerId);
   }
 
+  // computeFiltered's last result and what it was computed from.
+  private filteredMemo: {
+    servers: Server[]; local: ReadonlyArray<LocalServer>; showNsfw: boolean; language: string; tag: string; result: Server[];
+  } | null = null;
+
   private computeFiltered(): Server[] | null {
     if (!this.servers) return null;
+    // Recomputed only when its inputs change: getState runs on every emit
+    // (each chat update), and the directory doesn't change with those.
+    const local = localServersSnapshot();
+    const memo = this.filteredMemo;
+    if (memo && memo.servers === this.servers && memo.local === local && memo.showNsfw === this.showNsfw
+      && memo.language === this.language && memo.tag === this.tag) return memo.result;
     // Merge backend servers with user-added local entries. Backend wins on
     // hostname collision (the public registration is the source of truth
     // if both exist). Local-only filters (NSFW, language) apply uniformly
     // — local entries default to languages=[] so the `all` filter shows
     // them and any other language filter hides them, which feels right.
-    const merged = mergeWithLocal(this.servers, loadLocalServers());
-    return merged.filter((s) => {
+    const merged = mergeWithLocal(this.servers, local);
+    const result = merged.filter((s) => {
       if (!this.showNsfw && s.is_nsfw) return false;
       if (this.language !== 'all' && !s.languages.some((l) => l.toLowerCase() === this.language.toLowerCase())) return false;
       if (this.tag && !s.tags.some((t) => t.toLowerCase() === this.tag.toLowerCase())) return false;
       return true;
     });
+    this.filteredMemo = { servers: this.servers, local, showNsfw: this.showNsfw, language: this.language, tag: this.tag, result };
+    return result;
   }
-
   // Advanced-mode action: persist a user-entered server locally + emit so
   // the directory list re-renders with it merged in. Non-secret connection
   // options (tlsInsecure) go in the localStorage server record; secrets

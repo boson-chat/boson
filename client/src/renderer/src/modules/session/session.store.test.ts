@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { SessionStore, withLocalCursor, type SavedSession, type SavedServer } from './session.store';
 
 function makeStorage() {
@@ -382,5 +382,52 @@ describe('withLocalCursor', () => {
     expect(withLocalCursor(remote, null)).toBe(remote);
     const empty = {} as SavedSession;
     expect(withLocalCursor(empty, remote)).toBe(empty);
+  });
+});
+
+describe('SessionStore reads (cached)', () => {
+  let storage: ReturnType<typeof makeStorage>;
+  let store: SessionStore;
+  beforeEach(() => {
+    storage = makeStorage();
+    store = new SessionStore(storage);
+    store.save(sampleSession);
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('parses the stored session once while it is unchanged', () => {
+    store = new SessionStore(storage); // nothing read yet
+    const parse = vi.spyOn(JSON, 'parse');
+    const first = store.peek();
+    for (let i = 0; i < 10; i++) expect(store.peek()).toBe(first);
+    expect(store.load()).toEqual(sampleSession);
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it('peek is read-only; load hands out a copy to change', () => {
+    const view = store.peek()!;
+    expect(Object.isFrozen(view.servers[0]!.channels)).toBe(true);
+    const copy = store.load()!;
+    copy.servers[0]!.channels.push('#mine');
+    expect(store.peek()!.servers[0]!.channels).toEqual(['#general', '#dev']);
+    expect(store.load()!.servers[0]!.channels).toEqual(['#general', '#dev']);
+  });
+
+  it('sees writes made behind its back (another tab, a storage wipe)', () => {
+    const before = store.peek();
+    storage.setItem('boson:session:v2', JSON.stringify({ ...sampleSession, activeServerId: 'srv-b' }));
+    expect(store.peek()?.activeServerId).toBe('srv-b');
+    expect(store.peek()).not.toBe(before);
+    storage.removeItem('boson:session:v2');
+    expect(store.peek()).toBeNull();
+    expect(store.load()).toBeNull();
+  });
+
+  it('mutators still read the latest and write through', () => {
+    store.peek();
+    store.setActiveServer('srv-b');
+    expect(store.peek()?.activeServerId).toBe('srv-b');
+    store.addChannel('srv-a', '#new');
+    expect(store.peek()?.servers[0]?.channels).toEqual(['#general', '#dev', '#new']);
   });
 });

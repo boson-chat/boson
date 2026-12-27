@@ -623,6 +623,33 @@ describe('DirectoryBloc', () => {
     bloc.dispose();
   });
 
+  it('filteredServers is only recomputed when the list, the local servers or a filter changes', async () => {
+    localStorage.removeItem('boson:local-servers:v1');
+    const en = fakeServer('en1', { languages: ['en'] });
+    const es = fakeServer('es1', { languages: ['es'] });
+    const directory = fakeDirectory({ user: fakeUser(), servers: [en, es] });
+    const bloc = new DirectoryBloc({
+      auth: fakeAuth(),
+      directory,
+      identity: fakeIdentity(),
+      engine: null,
+      sessionStore: new SessionStore(memoryStorage()),
+    });
+    await flushPromises(4);
+    const first = bloc.getState().filteredServers;
+    expect(first?.map((s) => s.id)).toEqual(['en1', 'es1']);
+    // Every emit (a chat update) asks again: the same list.
+    expect(bloc.getState().filteredServers).toBe(first);
+    bloc.setLanguage('es');
+    expect(bloc.getState().filteredServers?.map((s) => s.id)).toEqual(['es1']);
+    bloc.setLanguage('all');
+    const local = bloc.addLocalServer({ name: 'mine', hostname: 'irc.mine', port: 6697, tls: true });
+    expect(bloc.getState().filteredServers?.map((s) => s.id)).toEqual(['en1', 'es1', local.id]);
+    bloc.removeLocalServer(local.id);
+    expect(bloc.getState().filteredServers?.map((s) => s.id)).toEqual(['en1', 'es1']);
+    bloc.dispose();
+  });
+
   it('setShowNsfw toggles NSFW servers in filteredServers', async () => {
     const safe = fakeServer('safe', { is_nsfw: false });
     const naughty = fakeServer('naughty', { is_nsfw: true });

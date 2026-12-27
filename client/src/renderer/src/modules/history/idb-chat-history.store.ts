@@ -42,10 +42,31 @@ export interface StoredRow extends ChatMessage {
   channel: string;
 }
 
+// Appends are written in batches: one readwrite transaction (and one count
+// per conversation) for everything appended within APPEND_BATCH_MS, instead
+// of a transaction + index count per line, which kept the main thread busy
+// on a busy channel. Order is kept (rows are put in the order appended), as
+// is the cap (each conversation touched is trimmed to its newest HISTORY_CAP
+// rows once the batch is in). load / clear / wipeAllForUser write out what's
+// pending first, so they see (or remove) it as before; so do pagehide,
+// beforeunload and the page being hidden, so closing the page drops nothing.
+export const APPEND_BATCH_MS = 100;
+
+interface PendingAppend {
+  row: StoredRow;
+  resolve: () => void;
+  reject: (e: unknown) => void;
+}
+
 export class IDBChatHistoryStore implements ChatHistoryStore {
   // Lazy-open the DB on first method call so constructing the store is cheap
   // and doesn't block the renderer on app startup.
   private dbPromise: Promise<IDBDatabase> | null = null;
+  private pending: PendingAppend[] = [];
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  private lifecycleHooked = false;
+  // The batches being written, one after another (settles, never rejects).
+  private writing: Promise<void> = Promise.resolve();
 
   // idb: the IndexedDB to use (tests pass a fake one); the global by default.
   constructor(private readonly idb?: IDBFactory) {}
@@ -58,81 +79,114 @@ export class IDBChatHistoryStore implements ChatHistoryStore {
   }
 
   async load(scope: HistoryScope): Promise<ChatMessage[]> {
+    await this.flush().catch(() => {});
     const db = await this.getDB();
     return new Promise<ChatMessage[]>((resolve, reject) => {
       const tx = db.transaction(STORE, 'readonly');
       const store = tx.objectStore(STORE);
       const index = store.index('byScope');
       const range = IDBKeyRange.only([scope.userId, scope.serverId, scope.channel]);
-      const out: ChatMessage[] = [];
-      const req = index.openCursor(range);
+      // One request for the whole conversation (append keeps it to the cap),
+      // not a callback per row. The index orders equal keys by primary key,
+      // which encodes the timestamp, so rows come back oldest first.
+      const req = index.getAll(range);
       req.onsuccess = () => {
-        const cursor = req.result;
-        if (cursor) {
-          const row = cursor.value as StoredRow;
-          out.push(rowToMessage(row));
-          cursor.continue();
-        } else {
-          // Cursor traverses in primary-key order (which encodes timestamp),
-          // so out[] is already ascending. If somehow we exceeded the cap
-          // (shouldn't happen — append enforces it), trim the leading slice.
-          if (out.length > HISTORY_CAP) {
-            resolve(out.slice(out.length - HISTORY_CAP));
-          } else {
-            resolve(out);
-          }
-        }
+        const rows = req.result as StoredRow[];
+        // If somehow we exceeded the cap (shouldn't happen — append enforces
+        // it), keep the newest.
+        const kept = rows.length > HISTORY_CAP ? rows.slice(rows.length - HISTORY_CAP) : rows;
+        resolve(kept.map(rowToMessage));
       };
       req.onerror = () => reject(req.error);
       tx.onerror = () => reject(tx.error);
     });
   }
 
-  async append(scope: HistoryScope, msg: ChatMessage): Promise<void> {
+  append(scope: HistoryScope, msg: ChatMessage): Promise<void> {
+    const row: StoredRow = {
+      _pk: makePk(scope, msg),
+      userId: scope.userId,
+      serverId: scope.serverId,
+      channel: scope.channel,
+      ...msg,
+    };
+    return new Promise<void>((resolve, reject) => {
+      this.pending.push({ row, resolve, reject });
+      this.hookLifecycle();
+      if (this.batchTimer === null) {
+        this.batchTimer = setTimeout(() => { void this.flush().catch(() => {}); }, APPEND_BATCH_MS);
+      }
+    });
+  }
+
+  /**
+   * Write out the appends waiting for their batch now. Resolves once every
+   * append made so far is committed (each append's own promise settles with
+   * its batch).
+   */
+  flush(): Promise<void> {
+    if (this.batchTimer !== null) clearTimeout(this.batchTimer);
+    this.batchTimer = null;
+    const batch = this.pending;
+    if (batch.length === 0) return this.writing;
+    this.pending = [];
+    const done = this.writing.then(() => this.writeBatch(batch.map((p) => p.row))).then(
+      () => { for (const p of batch) p.resolve(); },
+      (e: unknown) => { for (const p of batch) p.reject(e); throw e; },
+    );
+    this.writing = done.catch(() => {});
+    return done;
+  }
+
+  private async writeBatch(rows: StoredRow[]): Promise<void> {
     const db = await this.getDB();
     return new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, 'readwrite');
       const store = tx.objectStore(STORE);
-      const row: StoredRow = {
-        _pk: makePk(scope, msg),
-        userId: scope.userId,
-        serverId: scope.serverId,
-        channel: scope.channel,
-        ...msg,
-      };
-      const putReq = store.put(row);
-      putReq.onerror = () => reject(putReq.error);
-      // Once the put succeeds, scan the scope index for the count and evict
-      // the oldest if we've exceeded the cap. All inside the same transaction
-      // so the read sees our write.
-      putReq.onsuccess = () => {
-        const index = store.index('byScope');
-        const range = IDBKeyRange.only([scope.userId, scope.serverId, scope.channel]);
+      const index = store.index('byScope');
+      const scopes = new Map<string, [string, string, string]>();
+      for (const row of rows) {
+        store.put(row);
+        scopes.set(`${row.userId}::${row.serverId}::${row.channel}`, [row.userId, row.serverId, row.channel]);
+      }
+      // Requests in a transaction run in order, so the counts see the puts.
+      // Each conversation touched keeps its newest HISTORY_CAP rows: the
+      // oldest primary keys (which encode the timestamp) go.
+      for (const key of scopes.values()) {
+        const range = IDBKeyRange.only(key);
         const countReq = index.count(range);
-        countReq.onerror = () => reject(countReq.error);
         countReq.onsuccess = () => {
           const excess = countReq.result - HISTORY_CAP;
           if (excess <= 0) return; // commit naturally
-          // Walk the cursor in ascending _pk order and delete the oldest N.
-          const cursorReq = index.openCursor(range);
-          let removed = 0;
-          cursorReq.onerror = () => reject(cursorReq.error);
-          cursorReq.onsuccess = () => {
-            const cursor = cursorReq.result;
-            if (!cursor || removed >= excess) return;
-            cursor.delete();
-            removed++;
-            cursor.continue();
+          const keysReq = index.getAllKeys(range, excess);
+          keysReq.onsuccess = () => {
+            for (const pk of keysReq.result) store.delete(pk);
           };
         };
-      };
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error ?? new Error('transaction aborted'));
     });
   }
 
+  // Write out pending appends when the page is hidden or goes away: the
+  // batch timer may never fire.
+  private hookLifecycle(): void {
+    if (this.lifecycleHooked || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    this.lifecycleHooked = true;
+    const flushNow = (): void => { void this.flush().catch(() => {}); };
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushNow();
+      });
+    }
+  }
+
   async clear(scope: HistoryScope): Promise<void> {
+    await this.flush().catch(() => {});
     const db = await this.getDB();
     return new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, 'readwrite');
@@ -154,6 +208,7 @@ export class IDBChatHistoryStore implements ChatHistoryStore {
   }
 
   async wipeAllForUser(userId: string): Promise<void> {
+    await this.flush().catch(() => {});
     const db = await this.getDB();
     return new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, 'readwrite');
