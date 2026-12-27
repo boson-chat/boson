@@ -114,6 +114,7 @@ export async function launchWebApp(
     // Let in-flight chat-history writes land (see desktop-app.ts).
     if (!page.isClosed()) {
       await page.evaluate(async () => {
+        window.dispatchEvent(new Event('pagehide'));
         const dbs = await indexedDB.databases?.() ?? [];
         if (!dbs.some((d) => d.name === 'boson-chat-history')) return;
         await new Promise<void>((done) => {

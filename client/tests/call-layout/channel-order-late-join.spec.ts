@@ -10,6 +10,7 @@ test('a late-joined channel takes its saved place in the list', async ({ page })
   );
   // Before #members gets in: the other two.
   await expect.poll(names).toEqual(['dev', 'ops']);
+  await page.evaluate(() => (window as unknown as { __lateJoin: () => void }).__lateJoin());
   // After: first, where the saved list has it.
   await expect.poll(names, { timeout: 5000 }).toEqual(['members', 'dev', 'ops']);
   await page.screenshot({ path: test.info().outputPath('late-join.png') });

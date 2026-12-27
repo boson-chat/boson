@@ -1,7 +1,9 @@
 // A soft two-tone ring while a call rings for you (Web Audio, no files).
-// Best effort: silent where the webview won't start audio.
+// Best effort: silent where the webview won't start audio. The call arrives
+// through event handling, so the AudioContext is made and the bursts played
+// off that path (modules/notifications/audio.ts).
+import { cancelSound, playSound } from '../../modules/notifications/audio';
 
-let ctx: AudioContext | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 
 function burst(ac: AudioContext): void {
@@ -23,17 +25,12 @@ function burst(ac: AudioContext): void {
 
 export function startRing(): void {
   if (timer) return;
-  try {
-    const AC = (globalThis as { AudioContext?: typeof AudioContext }).AudioContext;
-    if (!AC) return;
-    ctx ??= new AC();
-    void ctx.resume().catch(() => {});
-    burst(ctx);
-    timer = setInterval(() => { if (ctx) burst(ctx); }, 2_000);
-  } catch { /* no audio */ }
+  playSound('ring', burst);
+  timer = setInterval(() => playSound('ring', burst), 2_000);
 }
 
 export function stopRing(): void {
   if (timer) clearInterval(timer);
   timer = null;
+  cancelSound('ring');
 }

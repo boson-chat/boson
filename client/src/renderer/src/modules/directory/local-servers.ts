@@ -38,18 +38,36 @@ export interface LocalServer {
   tlsInsecure?: boolean;
 }
 
-export function loadLocalServers(): LocalServer[] {
+const EMPTY: ReadonlyArray<LocalServer> = Object.freeze([]);
+// The list last parsed, keyed by its raw text, so the directory (which merges
+// it in on every emit) doesn't re-parse it each time. Keyed by the text, a
+// write from anywhere (another tab, sign-out's storage wipe) is picked up on
+// the next read.
+let cache: { storage: Storage; raw: string; list: ReadonlyArray<LocalServer> } | null = null;
+
+/**
+ * The user's local servers, shared and read-only: the same array until the
+ * stored list changes (DirectoryBloc memoises on it).
+ */
+export function localServersSnapshot(): ReadonlyArray<LocalServer> {
   const s = getStorage();
-  if (!s) return [];
+  if (!s) return EMPTY;
+  let raw: string | null;
+  try { raw = s.getItem(STORAGE_KEY); } catch { return EMPTY; }
+  if (!raw) return EMPTY;
+  if (cache && cache.storage === s && cache.raw === raw) return cache.list;
+  let list: ReadonlyArray<LocalServer> = EMPTY;
   try {
-    const raw = s.getItem(STORAGE_KEY);
-    if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isLocalServer);
-  } catch {
-    return [];
-  }
+    if (Array.isArray(parsed)) list = Object.freeze(parsed.filter(isLocalServer).map((l) => Object.freeze(l)));
+  } catch { /* corrupt: none */ }
+  cache = { storage: s, raw, list };
+  return list;
+}
+
+// A copy, free to change.
+export function loadLocalServers(): LocalServer[] {
+  return localServersSnapshot().map((l) => ({ ...l }));
 }
 
 export function saveLocalServers(items: ReadonlyArray<LocalServer>): void {

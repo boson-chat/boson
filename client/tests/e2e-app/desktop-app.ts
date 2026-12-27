@@ -128,11 +128,14 @@ export async function launchDesktopApp(
       if (keep.length > 0) writeFileSync(join(RAW.renderer, `${randomUUID()}.json`), JSON.stringify(keep));
     }
     // Let in-flight chat-history writes land first (closing the browser aborts
-    // them; quitting the native app lets them finish). A read-only
-    // transaction over the stores is queued behind any pending write. Only
-    // when the database exists: opening a missing one would create it empty.
+    // them; quitting the native app lets them finish). pagehide makes the app
+    // write out what it batches (chat history, read markers) as a real close
+    // would; a read-only transaction over the stores is then queued behind
+    // the pending writes. Only when the database exists: opening a missing
+    // one would create it empty.
     if (!page.isClosed()) {
       await page.evaluate(async () => {
+        window.dispatchEvent(new Event('pagehide'));
         const dbs = await indexedDB.databases?.() ?? [];
         if (!dbs.some((d) => d.name === 'boson-chat-history')) return;
         await new Promise<void>((done) => {

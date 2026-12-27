@@ -80,8 +80,22 @@ type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export type SessionStoreListener = (current: SavedSession | null) => void;
 
+type DeepReadonly<T> = T extends (infer U)[]
+  ? ReadonlyArray<DeepReadonly<U>>
+  : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
+
+/** A saved session to look at, not to change (SessionStore.peek). */
+export type SavedSessionView = DeepReadonly<SavedSession>;
+
 export class SessionStore {
   private readonly listeners = new Set<SessionStoreListener>();
+  // The v2 payload last parsed and validated, keyed by its raw text: reading
+  // it again (DirectoryBloc does on every emit) costs a getItem and a string
+  // compare, not a JSON.parse + validation of the whole session. Keyed by
+  // the text, a write from anywhere (another tab, sign-out's storage wipe)
+  // is picked up on the next read. The value is frozen: it is shared.
+  private cacheRaw: string | null = null;
+  private cacheValue: SavedSessionView | null = null;
 
   constructor(private readonly storage: Storage = defaultStorage()) {}
 
@@ -97,11 +111,17 @@ export class SessionStore {
     this.listeners.forEach((fn) => { try { fn(snap); } catch { /* isolate */ } });
   }
 
+  // The saved session, read-only and shared between callers (cheap: see
+  // cacheRaw). For reading on hot paths; load() for a copy to change.
+  peek(): SavedSessionView | null {
+    return this.readV2() ?? this.load();
+  }
+
   load(): SavedSession | null {
     // Prefer the v2 layout. Fall back to v1 and migrate forward so users
     // upgrading from earlier builds don't lose their saved server.
-    const v2 = this.readKey(STORAGE_KEY_V2, isSavedSession);
-    if (v2) return v2;
+    const v2 = this.readV2();
+    if (v2) return structuredClone(v2) as SavedSession;
     const v1 = this.readKey(STORAGE_KEY_V1, isLegacySession);
     if (!v1) return null;
     const migrated: SavedSession = {
@@ -338,16 +358,48 @@ export class SessionStore {
 
   // ---------- internals ----------
 
+  private readV2(): SavedSessionView | null {
+    let raw: string | null;
+    try {
+      raw = this.storage.getItem(STORAGE_KEY_V2);
+    } catch {
+      return null;
+    }
+    if (!raw) return null;
+    if (raw !== this.cacheRaw) {
+      const parsed = parseValid(raw, isSavedSession);
+      this.cacheRaw = raw;
+      this.cacheValue = parsed ? deepFreeze(parsed) : null;
+    }
+    return this.cacheValue;
+  }
+
   private readKey<T>(key: string, validate: (v: unknown) => v is T): T | null {
     try {
       const raw = this.storage.getItem(key);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as unknown;
-      return validate(parsed) ? parsed : null;
+      return parseValid(raw, validate);
     } catch {
       return null;
     }
   }
+}
+
+function parseValid<T>(raw: string, validate: (v: unknown) => v is T): T | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return validate(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function deepFreeze<T>(v: T): DeepReadonly<T> {
+  if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    for (const k of Object.keys(v)) deepFreeze((v as Record<string, unknown>)[k]);
+  }
+  return v as DeepReadonly<T>;
 }
 
 function isSavedServer(v: unknown): v is SavedServer {

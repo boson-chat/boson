@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
-import { IDBChatHistoryStore, rowToMessage, type StoredRow } from './idb-chat-history.store';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { IDBFactory, IDBDatabase as FakeIDBDatabase } from 'fake-indexeddb';
+import { APPEND_BATCH_MS, IDBChatHistoryStore, rowToMessage, type StoredRow } from './idb-chat-history.store';
+import { HISTORY_CAP, type ChatMessage } from './chat-history.types';
 
 // happy-dom's IndexedDB shim is incomplete (missing IDBKeyRange.bound on
 // arrays, fragile cursor semantics under range-onsuccess chains). The store's
@@ -102,5 +103,88 @@ describe('IDBChatHistoryStore v2 migration', () => {
     const store = new IDBChatHistoryStore(new IDBFactory());
     await store.append({ userId: 'u', serverId: 's', channel: '#x' }, { id: 'a', kind: 'join', from: 'bob', text: 'bob joined', timestamp: 1 });
     expect((await store.load({ userId: 'u', serverId: 's', channel: '#x' })).map((m) => m.id)).toEqual(['a']);
+  });
+});
+
+describe('IDBChatHistoryStore appends', () => {
+  const scope = { userId: 'u', serverId: 's', channel: '#busy' };
+  const msg = (n: number, ts = 1_000 + n): ChatMessage => ({ id: `m${n}`, kind: 'message', from: 'bob', text: `line ${n}`, timestamp: ts });
+  const ids = (ms: ChatMessage[]): string[] => ms.map((m) => m.id);
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('writes a burst of lines in one transaction, in order', async () => {
+    const store = new IDBChatHistoryStore(new IDBFactory());
+    await store.load(scope); // open the database
+    const tx = vi.spyOn(FakeIDBDatabase.prototype, 'transaction');
+    const writes = (): number => tx.mock.calls.filter(([, mode]) => mode === 'readwrite').length;
+    const done = Array.from({ length: 50 }, (_, i) => store.append(scope, msg(i)));
+    expect(writes()).toBe(0); // nothing inline
+    await Promise.all(done);
+    expect(writes()).toBe(1);
+    expect(ids(await store.load(scope))).toEqual(Array.from({ length: 50 }, (_, i) => `m${i}`));
+  });
+
+  it('waits for the batch window before writing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const idb = new IDBFactory();
+    const store = new IDBChatHistoryStore(idb);
+    let written = false;
+    const p = store.append(scope, msg(1)).then(() => { written = true; });
+    vi.advanceTimersByTime(APPEND_BATCH_MS - 1);
+    await new Promise((r) => setImmediate(r));
+    expect(written).toBe(false);
+    vi.advanceTimersByTime(1);
+    await p;
+    expect(ids(await new IDBChatHistoryStore(idb).load(scope))).toEqual(['m1']);
+  });
+
+  it('keeps each conversation to its newest HISTORY_CAP lines across batches', async () => {
+    const store = new IDBChatHistoryStore(new IDBFactory());
+    const other = { ...scope, channel: '#quiet' };
+    const first = Array.from({ length: HISTORY_CAP - 10 }, (_, i) => store.append(scope, msg(i)));
+    first.push(store.append(other, msg(9_999)));
+    await Promise.all(first);
+    // Another batch takes it 30 over the cap, one line older than everything.
+    const second = Array.from({ length: 30 }, (_, i) => store.append(scope, msg(HISTORY_CAP + i)));
+    second.push(store.append(scope, { ...msg(-1), timestamp: 1 }));
+    await Promise.all(second);
+    const kept = await store.load(scope);
+    expect(kept).toHaveLength(HISTORY_CAP);
+    // The oldest 21 (the late one plus m0..m19) went; the rest are in order.
+    expect(kept[0]!.id).toBe('m20');
+    expect(kept.at(-1)!.id).toBe(`m${HISTORY_CAP + 29}`);
+    expect(kept.map((m) => m.timestamp)).toEqual([...kept.map((m) => m.timestamp)].sort((a, b) => a - b));
+    expect(ids(await store.load(other))).toEqual(['m9999']);
+  });
+
+  it('load, clear and wipe see the appends still waiting for their batch', async () => {
+    const store = new IDBChatHistoryStore(new IDBFactory());
+    void store.append(scope, msg(1));
+    expect(ids(await store.load(scope))).toEqual(['m1']);
+    void store.append(scope, msg(2));
+    await store.clear(scope);
+    expect(await store.load(scope)).toEqual([]);
+    void store.append(scope, msg(3));
+    await store.wipeAllForUser('u');
+    expect(await store.load(scope)).toEqual([]);
+  });
+
+  it('writes what is pending when the page is hidden or closed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const idb = new IDBFactory();
+    const store = new IDBChatHistoryStore(idb);
+    const p = store.append(scope, msg(1));
+    window.dispatchEvent(new Event('pagehide'));
+    await p; // without the batch timer firing
+    const q = store.append(scope, msg(2));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+    await q;
+    expect(ids(await new IDBChatHistoryStore(idb).load(scope))).toEqual(['m1', 'm2']);
   });
 });

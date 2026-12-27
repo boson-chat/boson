@@ -998,15 +998,17 @@ function chatView(): void {
   chat.setActive(CHAN);
   if (q0.get('order') === '1') orderScenario(chat, session.emit);
   // &late=1: #members is saved first but only lets registered users in, so
-  // it's refused until NickServ has identified us and joins after #ops.
+  // it's refused until NickServ has identified us and joins after #ops —
+  // when the spec calls window.__lateJoin() (not on a timer, which a slow
+  // start could overrun).
   if (q0.get('late') === '1') {
     chat.join('#members', { focus: false });
     session.emit({ Kind: '477', From: 'irc', Target: NICK, Message: 'You need to be identified', Args: ['#members', 'x'], Raw: '' });
     session.emit({ Kind: 'JOIN', From: NICK, Target: '#ops', Message: '', Raw: '' });
-    setTimeout(() => {
+    (window as unknown as { __lateJoin?: () => void }).__lateJoin = () => {
       chat.join('#members', { focus: false });
       session.emit({ Kind: 'JOIN', From: NICK, Target: '#members', Message: '', Raw: '' });
-    }, 400);
+    };
   }
   // &chans=N: N more channels, the last of them open, so it sits below the
   // fold of the channel list.
