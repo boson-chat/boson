@@ -1064,6 +1064,11 @@ func translate(e girc.Event) Event {
 		}
 	case girc.QUIT:
 		out.Message = e.Last()
+	case girc.ERROR:
+		// The server's last word before it closes the link: why (a ban, a
+		// bad password, a web gateway's "Gateway refused (port): …"). The
+		// dispatch queue delivers it before the disconnect is reported.
+		out.Message = e.Last()
 	case girc.NICK:
 		// :oldnick NICK newnick — From is the old nick (Source), Message is the new nick.
 		if len(e.Params) >= 1 {

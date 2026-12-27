@@ -1881,6 +1881,20 @@ export class DirectoryBloc {
           const last = diagnostics[diagnostics.length - 1];
           return last ? `${base} Bouncer said: "${last}"` : base;
         };
+        // On web the bouncer is reached through the server's web gateway,
+        // which may refuse it (a port it doesn't allow, an internal
+        // address…) with an ERROR line before closing: the bouncer was never
+        // contacted, so say that, not "check your credentials". The line
+        // arrives as an ERROR event, and as the engine's error for the
+        // connection's end.
+        const gatewaySaid: string[] = [];
+        const refusal = (): string | null => {
+          for (const line of [...diagnostics, ...gatewaySaid]) {
+            const text = gatewayRefusalText(line, profile.port);
+            if (text) return text;
+          }
+          return null;
+        };
         const finish = (err?: Error): void => {
           if (settled) return;
           settled = true;
@@ -1903,7 +1917,7 @@ export class DirectoryBloc {
         };
         // If we never see the welcome, give up rather than hang.
         const welcomeTimer = setTimeout(
-          () => finish(new Error(withDiag('Bouncer did not respond — check the host, port, TLS and credentials. If it uses a self-signed certificate, enable that option in User Settings → Bouncer.'))),
+          () => finish(new Error(refusal() ?? withDiag('Bouncer did not respond — check the host, port, TLS and credentials. If it uses a self-signed certificate, enable that option in User Settings → Bouncer.'))),
           BOUNCER_PROBE_WELCOME_MS,
         );
         session = this.engine!.connect({
@@ -1916,11 +1930,12 @@ export class DirectoryBloc {
           tlsInsecure: profile.tlsInsecure || undefined,
           bouncerNetworks: true,
         });
-        unsubState = session.onState((s) => {
+        unsubState = session.onState((s, err) => {
+          if (err && !gotWelcome) gatewaySaid.push(err);
           if (s === 'disconnected' && awaitingApproval) {
             finish(new Error('Your bouncer closed the connection before the sign-in was allowed. Pull again to get a new link.'));
           } else if (s === 'disconnected') {
-            finish(new Error(withDiag(gotWelcome
+            finish(new Error(refusal() ?? withDiag(gotWelcome
               ? 'Bouncer connection closed during discovery.'
               : 'Bouncer closed the connection — check your credentials (and the self-signed-cert option if it applies).')));
           }
@@ -1978,9 +1993,10 @@ export class DirectoryBloc {
               return;
             }
           }
-          // Capture diagnostics before welcome: any NOTICE, or an error
-          // numeric (4xx/5xx). These reveal why ZNC isn't completing login.
-          if (!gotWelcome && e.Message && (e.Kind === 'NOTICE' || /^[45]\d\d$/.test(e.Kind))) {
+          // Capture diagnostics before welcome: any NOTICE, ERROR, or error
+          // numeric (4xx/5xx). These reveal why ZNC isn't completing login
+          // (or that the web gateway refused it).
+          if (!gotWelcome && e.Message && (e.Kind === 'NOTICE' || e.Kind === 'ERROR' || /^[45]\d\d$/.test(e.Kind))) {
             diagnostics.push(e.Message);
           }
           if (e.From === '*status' && (e.Kind === 'PRIVMSG' || e.Kind === 'NOTICE')) {
@@ -2860,4 +2876,32 @@ export class DirectoryBloc {
 // same server as another by id.
 function isBouncerRoute(server: Server | SavedServer): boolean {
   return 'bouncer' in server && server.bouncer?.route === true;
+}
+
+// A web gateway's refusal (stack images/webircgateway): one line before it
+// closes the socket, "Gateway refused (<code>): <reason>".
+const GATEWAY_REFUSED_RE = /Gateway refused \((\w+)\):\s*(.*)$/;
+
+// gatewayRefusalText explains a web gateway's refusal of the bouncer at
+// port, or is null when line isn't one. The gateway's own reason is kept:
+// it says which rule refused it.
+export function gatewayRefusalText(line: string, port: number): string | null {
+  const m = GATEWAY_REFUSED_RE.exec(line.trim());
+  if (!m) return null;
+  const [, code, reason] = m;
+  const said = reason ? ` Gateway said: "${reason}"` : '';
+  switch (code) {
+    case 'port':
+      // System ports (< 1024) and well-known services' ports are never
+      // opened; any other port an admin can allow.
+      return /\bnever\b/.test(reason)
+        ? `This server's web gateway never allows port ${port} — run your bouncer on another port, or use the desktop app.${said}`
+        : `This server's web gateway doesn't allow port ${port} — ask its admin to allow it, or use the desktop app.${said}`;
+    case 'address':
+      return `This server's web gateway only reaches public addresses, not your bouncer's — use the bouncer's public address, or the desktop app.${said}`;
+    case 'connect':
+      return `This server's web gateway couldn't reach your bouncer: ${reason || 'unknown error'}. Check the host and port in User Settings → Bouncer.`;
+    default:
+      return `This server's web gateway refused to connect to your bouncer: ${reason || code}`;
+  }
 }
