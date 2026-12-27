@@ -1411,10 +1411,19 @@ export const MessageList = memo(function MessageList({
   const onScroll = (e: Event): void => {
     const el = e.currentTarget as HTMLDivElement;
     // The viewport changed size and the browser moved scrollTop to fit:
-    // the next layout pass re-places it (the bottom, or the anchor).
+    // the next layout pass re-places it (the bottom, or the anchor). The
+    // browser only ever moves it back into range (the list has no scroll
+    // anchoring: overflow-anchor: none), so a scroll anywhere else is a
+    // real one that came before the list saw the new size — the list
+    // re-renders only for its own changes, and a resize reaches it on the
+    // next frame (its ResizeObserver), after that frame's scroll events.
     if (placedSize.current !== null && placedSize.current !== sizeOf(el)) {
-      setHeightsVersion((n) => n + 1);
-      return;
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      const clamped = placedTop.current === null ? null : Math.min(Math.max(placedTop.current, 0), max);
+      if (clamped === null || Math.abs(el.scrollTop - clamped) <= 1) {
+        setHeightsVersion((n) => n + 1);
+        return;
+      }
     }
     // Our own scrollTop adjustments don't move the anchor; the user's do.
     const ours = setByUs.current !== null && Math.abs(setByUs.current - el.scrollTop) < 1;
