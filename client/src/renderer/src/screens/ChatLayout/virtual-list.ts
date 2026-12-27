@@ -15,9 +15,16 @@
 
 export const DEFAULT_ROW_HEIGHT = 44;
 
+// What a Layout reads row heights from: a HeightCache (measured, by key),
+// or a list whose rows come in a few fixed heights (the member list).
+export interface RowHeights {
+  get(key: string): number | undefined;
+  estimate(): number;
+}
+
 // Heights by row key, shared across the list's renders (and channels: a
 // conversation reopened is laid out at once). Bounded: oldest out first.
-export class HeightCache {
+export class HeightCache implements RowHeights {
   private readonly heights = new Map<string, number>();
   private sum = 0;
 
@@ -68,7 +75,7 @@ export class Layout {
   readonly offsets: Float64Array;
   private readonly indexByKey = new Map<string, number>();
 
-  constructor(readonly keys: readonly string[], heights: HeightCache, readonly top = 0) {
+  constructor(readonly keys: readonly string[], heights: RowHeights, readonly top = 0) {
     this.offsets = new Float64Array(keys.length + 1);
     const est = heights.estimate();
     let y = top;
